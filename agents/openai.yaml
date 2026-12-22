@@ -1,0 +1,7 @@
+interface:
+  display_name: "Caveman JIT"
+  short_description: "Compile repeated deterministic agent work into verified local micro-harnesses."
+  brand_color: "#D97706"
+  default_prompt: "Use $caveman-jit to inspect reusable deterministic capabilities, run via verified micro-harnesses, and keep context compact with ev: references."
+policy:
+  allow_implicit_invocation: true

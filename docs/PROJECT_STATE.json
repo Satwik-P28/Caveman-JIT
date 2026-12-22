@@ -1,0 +1,65 @@
+{
+  "project": "caveman-jit",
+  "version": "0.1.0",
+  "current_phase": "Release Candidate v0.1.0 (Local)",
+  "human_review_status": "UNREVIEWED_BY_HUMAN",
+  "authorized_scope": [
+    "local_research",
+    "local_implementation",
+    "mathematical_derivations",
+    "zero_cost_experiments",
+    "testing",
+    "benchmarking",
+    "independent_local_audit",
+    "local_release_candidate"
+  ],
+  "prohibited_actions": [
+    "paid_api_usage",
+    "remote_push_or_publish",
+    "unbounded_execution",
+    "unisolated_generated_code_exec"
+  ],
+  "completed_phases": [
+    "Phase A: Prior art, ecosystem audit, threat model",
+    "Phase B: Formal mathematical model & minimal architecture",
+    "Phase C: Complete vertical slice (CJIR -> registry -> execution -> verify -> evidence)",
+    "Phase D: Trace specialization, composition, guarded reuse, bounded CEGAR",
+    "Phase E: Context engineering (FTS5, filters, Caveman protocol, skill admission)",
+    "Phase F: Adaptive L0-L5 routing, exact Clopper-Pearson bounds, resource accounting",
+    "Phase G: Bounded parallel execution & coalescing (1.68M ops/min @ 100k)",
+    "Phase H: Portable Agent Skill for Claude Code & OpenAI Codex + transactional installer",
+    "Phase I: Frozen benchmark execution (v2, Tier 1 OS-measured + Tier 2 proxy)",
+    "Phase J: Independent AI audits (Math/Benchmark + Security/Compiler) & remediation",
+    "Phase K: Local release candidate packaging & readiness assessment"
+  ],
+  "open_blockers": [
+    "Human sign-off pending (UNREVIEWED_BY_HUMAN)",
+    "Live billed Claude Code / Codex API benchmark deferred (zero-spend constraint)",
+    "Non-Linux OS sandbox backend not yet implemented (fails closed outside bwrap)"
+  ],
+  "architecture_decisions": [
+    "AD-001: Python 3.12 stdlib-only core runtime; optional verify extras (z3, hypothesis, sympy, pyyaml, pytest).",
+    "AD-002: Clean-room Apache-2.0 implementation; zero code copied from ELv2/GPL/BUSL repositories.",
+    "AD-003: Single portable SKILL.md compatible with both agentskills.io and OpenAI Codex quick_validate.py.",
+    "AD-004: OS kernel isolation via bubblewrap (bwrap) with fail-closed SandboxUnavailableError.",
+    "AD-005: E-graph equality saturation kept opt-in only (~19x slower than linear fusion on simple chains).",
+    "AD-006: CELF submodular selection kept optional (lower recall than TF-IDF on small 6-chunk test)."
+  ],
+  "verified_claims": [
+    "Gate 1: benchmarks/verify_math.py exit 0 (Theorems 1-4 + Proposition 5 verified via SymPy/Z3)",
+    "Gate 2: pytest -q exit 0 (41 passed, including test_audit_regressions.py)",
+    "Gate 3: install/install.py --validate-skill exit 0 (valid=true, errors=[])",
+    "Gate 4: Temp-HOME cross-model CLI smoke test (claude-code -> codex -> invalidate -> uninstall) + end_to_end_demo.py exit 0",
+    "Gate 5: benchmarks/run_all.py --verify-reproducibility exit 0 (schema cjit.benchmark.v2)",
+    "Tier 1: 1,682,500.1 lightweight verified ops/min at N=100,000 (3.57s, 144.19 MB RSS); 4,517.6x speedup vs subprocess spawn",
+    "Tier 1: 94.09% deterministic log byte reduction with 4/4 critical signals preserved",
+    "Tier 2 proxy (NOT live API): H_full_caveman_jit -67.75% tokens vs A_vanilla_frontier (claude_code_jit -67.49%, codex_jit -68.12%); high_churn_shift -23.18% vs F +35.56%; one_off_novel -18.35% vs F +60.54%"
+  ],
+  "rejected_hypotheses": [
+    "H7: E-graph equality saturation outperforms linear fusion on simple pipelines (falsified: 19.0-19.4x slower)",
+    "H2 (caveat): Fixed SKILL.md load cost (1,069 proxy tokens) remains net-negative on trivial single-turn prose edits with no verbose logs"
+  ],
+  "security_findings": [
+    "All CRITICAL (C1, C2), HIGH (H1-H6), and MEDIUM (M1-M7) Red-Team findings remediated and covered by tests/test_audit_regressions.py"
+  ]
+}

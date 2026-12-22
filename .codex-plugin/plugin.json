@@ -1,0 +1,7 @@
+{
+  "name": "caveman-jit",
+  "version": "0.1.0",
+  "description": "Adaptive computational runtime and portable Agent Skill compiling repeated deterministic work into verified local micro-harnesses.",
+  "license": "Apache-2.0",
+  "skills": ["."]
+}

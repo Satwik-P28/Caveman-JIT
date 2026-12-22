@@ -1,0 +1,15 @@
+{
+  "_comment": "Optional opt-in Claude Code hooks template. Never installed automatically without explicit approval.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cjit doctor --format compact || true"
+          }
+        ]
+      }
+    ]
+  }
+}
