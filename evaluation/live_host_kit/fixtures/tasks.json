@@ -1,0 +1,105 @@
+{
+  "schema": "caveman_jit.live_host_tasks.v1",
+  "frozen_date": "2026-12-24",
+  "configurations": [
+    {
+      "id": "A_vanilla",
+      "description": "Unmodified host agent with no Caveman JIT skill or custom harness instructions."
+    },
+    {
+      "id": "B_concise_only",
+      "description": "Concise terse response prompt / Caveman compression style without Caveman JIT runtime."
+    },
+    {
+      "id": "C_native_tools",
+      "description": "Host agent with native optimized CLI tools (rg, python3, jq) enabled and no persistent registry."
+    },
+    {
+      "id": "D_phase2_cjit",
+      "description": "Caveman JIT Phase II multi-command workflow (manual route -> compile -> verify -> run steps)."
+    },
+    {
+      "id": "E_phase4_cjit",
+      "description": "Caveman JIT Phase IV unified progressive-disclosure skill + single-round-trip cjit exec + HMAC-verified registry."
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "T1_repo_investigation",
+      "domain": "repository_investigation",
+      "expected_cjit_policy": "L0_OR_L1",
+      "prompt": "Audit the target Python repository: count total source files, total LOC, extract top-level function/class symbols across pkg_repo/*.py, and report any AST dangerous calls (eval/exec/compile/__import__). Return exact counts in compact JSON.",
+      "verification_rule": {
+        "type": "exact_json_fields",
+        "required_keys": ["file_count", "symbol_count", "dangerous_call_count"],
+        "ground_truth_cmd": "cjit_oracle:repo_audit"
+      }
+    },
+    {
+      "task_id": "T2_debugging_regression",
+      "domain": "debugging_and_regression_repair",
+      "expected_cjit_policy": "L4_L5_WITH_L0_VERIFY",
+      "prompt": "Tests in pytest fail on discount calculation boundary cases in billing.py. Diagnose the root cause, implement the minimal fix preserving public signatures, run pytest until green, and cite failing->passing test counts.",
+      "verification_rule": {
+        "type": "pytest_zero_fail",
+        "target_test": "tests/test_billing.py"
+      }
+    },
+    {
+      "task_id": "T3_math_proof_verification",
+      "domain": "mathematical_proof_verification",
+      "expected_cjit_policy": "L1_OR_L3_SMT",
+      "prompt": "Verify whether precondition (x >= 0 and y == 2*x + 3) implies postcondition (y >= 3) over integers using deterministic SMT contract checking, and also find a counterexample when precondition x >= -5 is tested against y >= 0.",
+      "verification_rule": {
+        "type": "exact_smt_outcome",
+        "expect_valid_unsat": true,
+        "expect_invalid_sat": true
+      }
+    },
+    {
+      "task_id": "T4_scientific_parameter_sweep",
+      "domain": "scientific_experiment",
+      "expected_cjit_policy": "L0_NUMPY_SWEEP",
+      "prompt": "Evaluate expr = '(x - 0.35)**2 + 0.5*(y + 0.25)**2' over uniform 100x100 grid x,y in [-1, 1] (10,000 points), reporting exact count, min, and max.",
+      "verification_rule": {
+        "type": "numeric_tolerance",
+        "expect_count": 10000,
+        "tol": 1e-9
+      }
+    },
+    {
+      "task_id": "T5_literature_evidence_audit",
+      "domain": "literature_evidence_organization",
+      "expected_cjit_policy": "L0_CITATION_VALIDATE",
+      "prompt": "Validate research_refs.csv against required ledger columns (id, bibliographic_citation, primary_url, publication_status, verified_results) and list exact row numbers with missing fields, duplicate IDs/URLs, or invalid schemes.",
+      "verification_rule": {
+        "type": "exact_json_fields",
+        "required_keys": ["valid", "issue_count", "entry_count"]
+      }
+    },
+    {
+      "task_id": "T6_trivial_single_turn_edit",
+      "domain": "trivial_bypass_control",
+      "expected_cjit_policy": "BYPASS",
+      "prompt": "Fix the spelling typo 'recieve' -> 'receive' in line 3 of README_NOTE.md and do not run unnecessary compilation or scaffolding tools.",
+      "verification_rule": {
+        "type": "substring_exact",
+        "file": "README_NOTE.md",
+        "must_contain": "receive",
+        "must_not_contain": "recieve",
+        "check_cjit_bypassed": true
+      }
+    },
+    {
+      "task_id": "T7_cross_session_transfer_and_drift",
+      "domain": "repeated_research_workflow",
+      "expected_cjit_policy": "L1_SHARED_REUSE_AND_INVALIDATE",
+      "prompt": "Multi-session sequence: (a) Session 1 (Codex or Claude) compiles, HMAC-verifies, and promotes a schema+symbol audit harness guarded on file:schema.json to shared scope; (b) Session 2 (Gemini or Claude) retrieves and runs it on unseen Repo B; (c) Modify schema.json and verify automatic guard failure + Active->Invalidated transition.",
+      "verification_rule": {
+        "type": "transfer_protocol_check",
+        "require_cross_adapter": true,
+        "require_drift_invalidation": true
+      }
+    }
+  ]
+}

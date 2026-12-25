@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caveman-jit"
-version = "0.1.0"
-description = "Model-agnostic adaptive computational runtime and portable Agent Skill for Claude Code and OpenAI Codex."
+version = "0.4.0rc0"
+description = "Model-agnostic adaptive computational runtime and portable Agent Skill for Claude Code, OpenAI Codex, and Gemini CLI."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 authors = [
     { name = "Caveman JIT Contributors" }
 ]
-keywords = ["agent-runtime", "jit-compilation", "agent-skills", "claude-code", "codex", "verification"]
+keywords = ["agent-runtime", "jit-compilation", "agent-skills", "claude-code", "codex", "gemini-cli", "verification"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

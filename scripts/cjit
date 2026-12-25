@@ -1,17 +1,106 @@
 #!/usr/bin/env python3
-"""Zero-install launcher script for the Caveman JIT CLI."""
+"""Zero-install launcher with authenticated stdlib-only worker IPC fast-path."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import socket
 import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+_MAX_IPC_RESP_BYTES = 8 * 1024 * 1024
 
-from caveman_jit.cli import main  # noqa: E402
+
+def _extract_workspace(argv: list[str]) -> Path:
+    for i, tok in enumerate(argv):
+        if tok == "--workspace" and i + 1 < len(argv):
+            return Path(argv[i + 1]).resolve()
+        if tok.startswith("--workspace="):
+            return Path(tok.split("=", 1)[1]).resolve()
+    return Path.cwd().resolve()
+
+
+def _try_worker_fast_path(argv: list[str]) -> int | None:
+    if os.environ.get("CJIT_NO_WORKER") == "1" or "--no-worker" in argv:
+        return None
+    if argv and argv[0] == "worker":
+        return None
+    ws = _extract_workspace(argv)
+    meta_path = ws / ".cjit" / "worker.meta.json"
+    if meta_path.is_symlink() or not meta_path.exists():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if int(meta.get("uid", -1)) != os.getuid():
+            return None
+        auth_token = str(meta.get("auth_token", ""))
+        if not auth_token:
+            return None
+        sock_path = Path(str(meta.get("sock_path", "")))
+        if not sock_path.exists():
+            digest = hashlib.sha256(str(ws).encode("utf-8")).hexdigest()[:16]
+            run_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"cjit_run_{os.getuid()}"
+            sock_path = run_dir / f"w_{digest}.sock"
+            if not sock_path.exists():
+                return None
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(30.0)
+        with client:
+            client.connect(str(sock_path))
+            payload = (
+                json.dumps(
+                    {"cmd": "cli", "workspace": str(ws), "auth_token": auth_token, "argv": argv},
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                + b"\n"
+            )
+            client.sendall(payload)
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_IPC_RESP_BYTES:
+                    return None
+                nl = chunk.find(b"\n")
+                if nl != -1:
+                    chunks.append(chunk[:nl])
+                    break
+                chunks.append(chunk)
+        resp = json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
+        if resp.get("stdout"):
+            sys.stdout.write(resp["stdout"])
+        if resp.get("stderr"):
+            sys.stderr.write(resp["stderr"])
+        if "data" in resp and not resp.get("stdout"):
+            sys.stdout.write(json.dumps(resp["data"]) + "\n")
+        return int(resp.get("rc", 0))
+    except Exception:
+        return None
+
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raw_argv = sys.argv[1:]
+    if "--no-worker" in raw_argv:
+        raw_argv = [a for a in raw_argv if a != "--no-worker"]
+    rc_fast = _try_worker_fast_path(raw_argv)
+    if rc_fast is not None:
+        raise SystemExit(rc_fast)
+
+    if "site" not in sys.modules:
+        try:
+            import site  # noqa: F401
+        except Exception:
+            pass
+    ROOT = Path(__file__).resolve().parent.parent
+    SRC = ROOT / "src"
+    if str(SRC) not in sys.path:
+        sys.path.insert(0, str(SRC))
+    from caveman_jit.cli import main  # noqa: E402
+
+    raise SystemExit(main(raw_argv))

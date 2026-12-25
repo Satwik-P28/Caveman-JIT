@@ -1,0 +1,29 @@
+..........................................F....                          [100%]
+=================================== FAILURES ===================================
+_________________ test_concurrent_multiprocess_registry_writes _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-antigravity/pytest-14/test_concurrent_multiprocess_r0')
+
+    def test_concurrent_multiprocess_registry_writes(tmp_path: Path):
+        db = str(tmp_path / "conc.sqlite")
+        CapabilityRegistry(db)  # ensure schema init
+        with ProcessPoolExecutor(max_workers=4) as ex:
+            ids = list(ex.map(_concurrent_worker, [(db, i) for i in range(12)]))
+        assert len(set(ids)) == 12
+>       assert len(CapabilityRegistry(db).search()) == 12
+E       AssertionError: assert 10 == 12
+E        +  where 10 = len([{'artifact_code': None, 'cjir': {'allowed_capabilities': ['PURE'], 'allowed_effects': ['PURE'], 'applicability_guards...ive_failures': 0, 'content_hash': 'sha256:298e18c8decc543c0312e538ab75f567d18e46d33d99579b69a445770bed7268', ...}, ...])
+E        +    where [{'artifact_code': None, 'cjir': {'allowed_capabilities': ['PURE'], 'allowed_effects': ['PURE'], 'applicability_guards...ive_failures': 0, 'content_hash': 'sha256:298e18c8decc543c0312e538ab75f567d18e46d33d99579b69a445770bed7268', ...}, ...] = <bound method CapabilityRegistry.search of <caveman_jit.registry.store.CapabilityRegistry object at 0x7f3856424da0>>()
+E        +      where <bound method CapabilityRegistry.search of <caveman_jit.registry.store.CapabilityRegistry object at 0x7f3856424da0>> = <caveman_jit.registry.store.CapabilityRegistry object at 0x7f3856424da0>.search
+E        +        where <caveman_jit.registry.store.CapabilityRegistry object at 0x7f3856424da0> = CapabilityRegistry('/tmp/pytest-of-antigravity/pytest-14/test_concurrent_multiprocess_r0/conc.sqlite')
+
+tests/test_registry_concurrent.py:116: AssertionError
+=============================== warnings summary ===============================
+tests/test_math_economics_oversight.py::test_z3_smt_contract_verification
+  /usr/lib/python3/dist-packages/z3/z3core.py:5: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_registry_concurrent.py::test_concurrent_multiprocess_registry_writes
+1 failed, 46 passed, 1 warning in 5.39s

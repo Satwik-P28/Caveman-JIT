@@ -36,11 +36,16 @@ class SafePathResolver:
             raise PathSecurityError(
                 f"Path {str(raw_path)!r} resolves to {resolved}, outside workspace {self.root}"
             )
-        # Walk every component under root to reject outside-then-back symlink bounces
-        if joined.is_relative_to(self.root):
+        # Walk every path component under root (including across .. hops) to reject outside symlink hops
+        if not candidate.is_absolute():
             cur = self.root
-            for part in joined.relative_to(self.root).parts:
+            for part in candidate.parts:
                 if part in ("", "."):
+                    continue
+                if part == "..":
+                    cur = cur.parent
+                    if not cur.resolve(strict=False).is_relative_to(self.root):
+                        raise PathSecurityError(f"Path {str(raw_path)!r} traverses outside workspace {self.root}")
                     continue
                 cur = cur / part
                 if cur.is_symlink():

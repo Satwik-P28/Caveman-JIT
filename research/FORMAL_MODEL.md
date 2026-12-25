@@ -87,12 +87,15 @@ Compare $\text{Cost}_{\text{ALG}}(N)$ with the omniscient offline oracle $\text{
 
 *(Note on `SkillCache` 1-trace regime: when $K_{\text{setup}} < s$, $k^\star = 0$ compiles immediately; when $K_{\text{setup}} \in [s, 2s)$, $k^\star = 1$ matches one-trace compilation directly.)*
 
-**Bayesian Simultaneous $(1-\eta)$-LCB Robust Admission:**
-Given uncertain guard pass rate $p_g \sim \text{Beta}(\alpha_g, \beta_g)$, execution success $p_v \sim \text{Beta}(\alpha_v, \beta_v)$, and future reuse count with Poisson lower confidence bound $\lambda^-$:
-Compute exact Clopper-Pearson lower confidence bounds $p_g^-, p_v^-$ (bisection on binomial CDF in `router/policy.py`, never overestimating skewed Beta quantiles) and $\lambda^-$ each at tail $\eta/3$ (Bonferroni union bound), admitting only when $\mathbb{E}[\text{Net}]^-(h) > 0$.
+**Bayesian & Exact Garwood Simultaneous $(1-\eta)$-LCB Robust Admission:**
+Given uncertain guard pass rate $p_g \sim \text{Beta}(\alpha_g, \beta_g)$, execution success $p_v \sim \text{Beta}(\alpha_v, \beta_v)$, and future reuse count bounded from observed reuse count $k_{\text{use}}$ via exact **Garwood (1936)** Poisson lower confidence bound $\lambda^-$ (CDF bisection solving $\Pr(\text{Pois}(\lambda^-) \ge k_{\text{use}}) = \eta/3$, yielding $\lambda^- = 0$ at $k_{\text{use}} = 0$ and $\lambda^- = -\ln(1 - \eta/3)$ at $k_{\text{use}} = 1$):
+- **Zero-Pseudo-Observation Rule (Phase II Remediation):** Under `use_robust_lcb=True`, uninformative defaults use `prior_obs = 0.0` (never hallucinating `prior_obs = 20.0` synthetic successes). Without empirical trial evidence (`Beta(1, 1)` $\implies p_v^- = 0$), robust admission refuses ungrounded compilation (`BYPASS` / `L4` / `L5`) cleanly, while still evaluating conservative estimates for explicit `verification` costs (`compile_verify_tokens_est`).
+- Compute exact Clopper-Pearson lower confidence bounds $p_g^-, p_v^-$ (bisection on regularized incomplete beta / binomial CDF in `router/policy.py`, never overestimating skewed Beta quantiles) and Garwood $\lambda^-$ each at tail $\eta/3$ (Bonferroni union bound), admitting only when $\mathbb{E}[\text{Net}]^-(h) > 0$.
 
 ### Counterexample 2 (Non-Exchangeable Regime Shift)
-After 50 consecutive successes ($\text{Beta}(51, 1)$ posterior mean $p_v = 0.981$), an upstream dependency breaks silently so true $p_v$ drops to $0.0$. A stationary Beta posterior still reports $p_v = 0.944$ after 2 consecutive failures — failing to deoptimize. **Design response:** Pair Bayesian admission with immediate **guard-miss / consecutive-failure circuit breaking** (`max_consecutive_failures = 2` -> `Quarantined` / `Invalidated` + dependency fingerprint hash check).
+After 50 consecutive successes ($\text{Beta}(51, 1)$ posterior mean $p_v = 0.981$), an upstream dependency breaks silently so true $p_v$ drops to $0.0$. A stationary Beta posterior still reports $p_v = 0.944$ after 2 consecutive failures — failing to deoptimize. **Design response:** Pair Bayesian admission with immediate **guard-miss / consecutive-failure circuit breaking** (`max_consecutive_failures = 2` -> `Quarantined` / `Invalidated` + live dependency fingerprint hash check).
+
+*(Machine-Checking Quantifier Scope Note: Z3 checks in [`benchmarks/verify_math.py`](../benchmarks/verify_math.py) establish **universal** validity over real/integer domains for fixed closed-form inequalities of Theorems 1–4 and Proposition 5. Statistical LCB calibration, runtime routing decisions, and Garwood/Clopper–Pearson boundary cases are verified by exact numerical checks and unit tests rather than Lean 4 interactive theorem proving.)*
 
 ---
 
@@ -106,7 +109,7 @@ When $\epsilon_1 = \epsilon_2 = \epsilon$ and $\rho = 1$ (identical blind spots 
 **Part B (Finite-Sample Conformal Risk Control; Angelopoulos et al., ICLR 2024):**
 For exchangeable calibration losses $L_i(\lambda) \in [0, B]$ non-increasing in strictness (with `oversight.py` enforcing $0 \le L_i \le B$), choosing:
 $$\hat{\lambda} = \inf\left\{\lambda : \frac{n}{n+1}\hat{R}_n(\lambda) + \frac{B}{n+1} \le \alpha\right\}$$
-guarantees $\mathbb{E}[L_{n+1}(\hat{\lambda})] \le \alpha$.
+guarantees $\mathbb{E}[L_{n+1}(\hat{\lambda})] \le \alpha$ **under exchangeability** — failing gracefully to `reject_all_required` (strict conservative abstention) when no finite $\lambda$ satisfies the bound. **Crucial Limitation:** Adaptive harness reuse and selective verification create feedback loops that **violate i.i.d./exchangeability** (`oversight.py` emits an explicit non-exchangeability warning); recalibration or anytime-valid e-value extensions remain required under shifting workloads.
 
 ---
 

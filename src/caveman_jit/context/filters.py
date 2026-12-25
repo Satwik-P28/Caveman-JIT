@@ -21,15 +21,59 @@ _PRESERVE_PATTERNS = re.compile(
 )
 
 
+_SUBWORD_PRE_RE = re.compile(
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?\d{1,3}| ?[^\s\w]+|\s+(?!\S)|\s+"
+)
+
+
 def strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text)
 
 
 def approx_tokens(text: str) -> int:
-    """Explicit proxy token count (~4 chars/token; labeled as proxy, never billed telemetry)."""
+    """Explicit legacy proxy token count (~4 chars/token; labeled as proxy, never billed telemetry)."""
     if not text:
         return 0
     return max(1, (len(text) + 3) // 4)
+
+
+def approx_subword_tokens(text: str) -> int:
+    """Calibrated BPE-style subword proxy estimator distinguishing prose, code, JSON, and dense logs.
+
+    Splits contractions, alphabetic words (splitting identifiers >7 chars at ~4-char BPE spans),
+    1-3 digit numeric chunks, and punctuation clusters. Explicit estimator proxy, not vendor telemetry.
+    """
+    if not text:
+        return 0
+    total = 0
+    for tok in _SUBWORD_PRE_RE.findall(text):
+        s = tok.lstrip(" ")
+        n = len(s)
+        if not s:
+            # Pure whitespace span
+            total += max(1, (len(tok) + 3) // 4)
+        elif s.isalpha():
+            total += 1 if n <= 7 else (n + 3) // 4
+        elif s.isdigit():
+            total += 1
+        else:
+            # Punctuation / dense symbol clusters split more finely in standard BPE vocabularies
+            total += max(1, (n + 1) // 2)
+    return max(1, total)
+
+
+def compare_token_proxies(text: str) -> dict[str, Any]:
+    """Compare len/4 proxy vs calibrated subword proxy transparently."""
+    legacy = approx_tokens(text)
+    subword = approx_subword_tokens(text)
+    chars = len(text)
+    return {
+        "chars": chars,
+        "len4_proxy": legacy,
+        "subword_proxy": subword,
+        "subword_to_len4_ratio": round(subword / max(1, legacy), 3),
+        "chars_per_subword": round(chars / max(1, subword), 2),
+    }
 
 
 def filter_tool_output(

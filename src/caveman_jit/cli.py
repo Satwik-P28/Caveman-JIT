@@ -17,20 +17,8 @@ from .compiler.micro_harness import compile_composition
 from .context.evidence_store import EvidenceStore, default_evidence_db_path
 from .context.filters import approx_tokens
 from .context.protocol import format_record
-from .ir.nodes import CJIRProgram
-from .ir.serializer import canonical_json
 from .primitives import build_default_primitives
-from .registry.store import (
-    CapabilityRegistry,
-    default_project_registry_path,
-    default_shared_registry_path,
-)
-from .router.policy import route_task
-from .sandbox.isolation import IsolationProbe
-from .scheduler.engine import BoundedExecutionEngine
-from .tracing.specializer import mine_and_specialize
-from .tracing.tracer import TraceRecorder, default_trace_path
-from .verification.layered import run_layered_verification
+from .runtime import execute_unified, quarantine_nested_output
 
 
 def _emit(record: dict[str, Any], fmt: str, workspace: Path | None = None, offload_if_large: bool = True) -> None:
@@ -38,12 +26,13 @@ def _emit(record: dict[str, Any], fmt: str, workspace: Path | None = None, offlo
     rendered_json = json.dumps(record, sort_keys=True)
     if offload_if_large and workspace is not None and len(rendered_json) > 4096 and "ev_id" not in record:
         try:
+            from .context.evidence_store import EvidenceStore, default_evidence_db_path
+
             store = EvidenceStore(default_evidence_db_path(workspace))
             ref = store.put(json.dumps(record, indent=2, sort_keys=True), source=str(record.get("op", "cli")))
             record = dict(record)
             record["ev_id"] = ref["ev_id"]
             if fmt == "compact" and isinstance(record.get("summary"), dict):
-                # Keep compact keys small when full payload is safely stored in FTS5
                 small = {k: v for k, v in record["summary"].items() if isinstance(v, (int, float, bool, str))}
                 record["summary"] = small
         except Exception:
@@ -52,6 +41,8 @@ def _emit(record: dict[str, Any], fmt: str, workspace: Path | None = None, offlo
 
 
 def _load_json_arg(raw: str) -> Any:
+    if raw == "-":
+        return json.loads(sys.stdin.read())
     if raw.startswith("@"):
         return json.loads(Path(raw[1:]).read_text(encoding="utf-8"))
     return json.loads(raw)
@@ -62,15 +53,20 @@ def _find_installed_skill(path: Path) -> bool:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
+    from .adapters.hosts import HOST_ADAPTERS
+    from .sandbox.isolation import IsolationProbe
+
     ws = Path(args.workspace).resolve()
     iso = IsolationProbe.detect(force_refresh=True)
     opt_mods: dict[str, bool] = {}
-    for mod in ("z3", "hypothesis", "sympy", "yaml", "pytest"):
+    for mod in ("z3", "hypothesis", "sympy", "yaml", "pytest", "numpy"):
         try:
             __import__(mod)
             opt_mods[mod] = True
         except ImportError:
             opt_mods[mod] = False
+    import shutil
+    from .worker_daemon import worker_status
     fts5_ok = False
     try:
         con = sqlite3.connect(":memory:")
@@ -85,9 +81,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "claude_project": _find_installed_skill(ws / ".claude/skills/caveman-jit"),
         "codex_user": _find_installed_skill(home / ".agents/skills/caveman-jit"),
         "codex_project": _find_installed_skill(ws / ".agents/skills/caveman-jit"),
+        "gemini_user": _find_installed_skill(home / ".gemini/skills/caveman-jit"),
     }
     prims = build_default_primitives()
-    rec = {
+    wstat = worker_status(ws)
+    rec: dict[str, Any] = {
         "op": "doctor",
         "status": "ok",
         "summary": {
@@ -95,6 +93,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "python": sys.version.split()[0],
             "executable": sys.executable,
             "sqlite_fts5": fts5_ok,
+            "ripgrep_path": shutil.which("rg"),
+            "worker_running": bool(wstat.get("running")),
             "primitives": len(prims.all_specs()),
             "bwrap_available": iso.available,
             "bwrap_backend": iso.backend,
@@ -112,7 +112,41 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_exec(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace).resolve()
+    raw = args.target
+    if raw == "-" or raw.startswith("@") or raw.lstrip().startswith(("{", "[")):
+        spec = _load_json_arg(raw)
+    elif Path(raw).exists() and Path(raw).is_file():
+        spec = json.loads(Path(raw).read_text(encoding="utf-8"))
+    else:
+        spec = raw
+    inp = _load_json_arg(args.inputs) if args.inputs else None
+    rc, rec = execute_unified(
+        spec,
+        workspace_root=ws,
+        inputs=inp,
+        adapter=args.adapter,
+        model=args.model,
+        scope=args.scope,
+        workers=args.workers,
+        activate=args.activate,
+        record_trace=args.record_trace,
+        trace_id=args.trace_id,
+        compact_mode=(args.format == "compact"),
+    )
+    _emit(rec, args.format, ws, offload_if_large=False)
+    return rc
+
+
 def _cmd_inspect(args: argparse.Namespace) -> int:
+    from .context.evidence_store import EvidenceStore, default_evidence_db_path
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+
     ws = Path(args.workspace).resolve()
     prims = build_default_primitives()
     inv = prims.execute("swe.repo_inventory", {"max_files": args.max_files}, workspace_root=ws)
@@ -133,6 +167,14 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _cmd_route(args: argparse.Namespace) -> int:
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+    from .router.policy import route_task
+    from .sandbox.isolation import IsolationProbe
+
     ws = Path(args.workspace).resolve()
     task = _load_json_arg(args.spec)
     prims = build_default_primitives()
@@ -154,6 +196,12 @@ def _cmd_route(args: argparse.Namespace) -> int:
 
 
 def _cmd_find(args: argparse.Namespace) -> int:
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+
     ws = Path(args.workspace).resolve()
     prims = build_default_primitives()
     p_hits = [{"kind": "primitive", "name": s.name, "domain": s.domain, "desc": s.description} for s in prims.search(args.query)]
@@ -177,6 +225,8 @@ def _cmd_find(args: argparse.Namespace) -> int:
 
 
 def _cmd_compose(args: argparse.Namespace) -> int:
+    from .compiler.micro_harness import compile_composition
+
     ws = Path(args.workspace).resolve()
     spec = _load_json_arg(args.spec)
     prims = build_default_primitives()
@@ -198,6 +248,15 @@ def _cmd_compose(args: argparse.Namespace) -> int:
 
 
 def _cmd_compile(args: argparse.Namespace) -> int:
+    from .compiler.micro_harness import compile_composition
+    from .ir.nodes import CJIRProgram
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+    from .verification.layered import run_layered_verification
+
     ws = Path(args.workspace).resolve()
     spec = _load_json_arg(args.spec)
     prims = build_default_primitives()
@@ -215,19 +274,48 @@ def _cmd_compile(args: argparse.Namespace) -> int:
             origin_adapter=args.adapter,
             origin_model=args.model,
         )
-    bundle = run_layered_verification(
-        prog,
-        available_primitives=prims.all_specs(),
-        sample_inputs=spec.get("sample_inputs"),
-        smt_contract=spec.get("smt_contract"),
-    )
-    if not bundle.passed:
-        _emit({"op": "compile", "status": "rejected", "summary": bundle.to_dict()}, args.format, ws)
-        return 1
+    has_sandbox_exec = any(n.kind == "SANDBOX_EXEC" for n in prog.nodes)
+    sample_in = spec.get("sample_inputs")
+    if args.activate and has_sandbox_exec and sample_in is None:
+        _emit(
+            {
+                "op": "compile",
+                "status": "blocked",
+                "security_warning": True,
+                "error": "SANDBOX_EXEC harness requires sample_inputs verification before --activate",
+            },
+            args.format,
+            ws,
+            offload_if_large=False,
+        )
+        return 2
     reg = CapabilityRegistry(
         default_shared_registry_path() if args.scope == "shared" else default_project_registry_path(ws),
         scope=args.scope,
     )
+    bundle = run_layered_verification(
+        prog,
+        available_primitives=prims.all_specs(),
+        sample_inputs=sample_in,
+        smt_contract=spec.get("smt_contract"),
+        hmac_key=reg.verifier_hmac_key,
+    )
+    if not bundle.passed:
+        _emit({"op": "compile", "status": "rejected", "summary": bundle.to_dict()}, args.format, ws)
+        return 1
+    if args.scope == "shared" and args.activate and has_sandbox_exec and bundle.highest_level not in {"contract", "pbt", "smt_proven"}:
+        _emit(
+            {
+                "op": "compile",
+                "status": "blocked",
+                "security_warning": True,
+                "error": "SANDBOX_EXEC harness cannot activate in shared scope without contract/pbt/smt proof",
+            },
+            args.format,
+            ws,
+            offload_if_large=False,
+        )
+        return 2
     hid = reg.register_harness(
         prog,
         dependencies=spec.get("dependencies"),
@@ -260,6 +348,14 @@ def _cmd_compile(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
+    from .ir.nodes import CJIRProgram
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+    from .verification.layered import run_layered_verification
+
     ws = Path(args.workspace).resolve()
     prims = build_default_primitives()
     target = args.target
@@ -282,6 +378,18 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    from .accounting.economics import append_ledger_event
+    from .context.evidence_store import EvidenceStore, default_evidence_db_path
+    from .ir.nodes import CJIRProgram
+    from .ir.serializer import canonical_json
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+    from .scheduler.engine import BoundedExecutionEngine
+    from .tracing.tracer import TraceRecorder, default_trace_path
+
     ws = Path(args.workspace).resolve()
     prims = build_default_primitives()
     inp = _load_json_arg(args.inputs) if args.inputs else {}
@@ -299,6 +407,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             TraceRecorder(default_trace_path(ws)).record(
                 args.trace_id or f"tr_{int(time.time()*1000)}", 0, target, inp, res, elapsed_ms
             )
+        spec_obj = prims.get(target)
+        inj_warnings: list[str] = []
+        safe_res = res
+        if "FS_READ" in spec_obj.effects:
+            safe_res, inj_warnings = quarantine_nested_output(res, source=target)
         append_ledger_event(
             ws,
             {
@@ -311,7 +424,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "model_calls": 0,
             },
         )
-        _emit({"op": target, "status": "ok", "ev_id": ev["ev_id"], "summary": res}, args.format, ws)
+        out_rec: dict[str, Any] = {"op": target, "status": "ok", "ev_id": ev["ev_id"], "summary": safe_res}
+        if inj_warnings:
+            out_rec["security_warning"] = True
+            out_rec["injection_warnings"] = inj_warnings
+        _emit(out_rec, args.format, ws)
         return 0
 
     # Path 2: Registered harness (MUST be Active unless --allow-verified)
@@ -342,12 +459,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
     with BoundedExecutionEngine(prims, max_workers=4) as engine:
         exec_res = engine.execute_cjir(prog, inp, workspace_root=ws, dependencies=item["dependencies"])
     ok = exec_res["status"] == "ok"
+    dep_drifted = "guard_miss:dep_fingerprint:" in str(exec_res.get("reason", ""))
     reg.record_execution(
         target,
         success=ok,
         guard_failed=bool(exec_res.get("guard_failed")),
+        immediate_invalidate=dep_drifted,
         cpu_ms=float(exec_res.get("cpu_ms", 0.0)),
     )
+    san_res, inj_warnings = quarantine_nested_output(exec_res, source=target)
     append_ledger_event(
         ws,
         {
@@ -361,15 +481,23 @@ def _cmd_run(args: argparse.Namespace) -> int:
             "model_calls": 0,
         },
     )
-    _emit({"op": target, "status": exec_res["status"], "summary": exec_res}, args.format, ws)
+    out_rec = {"op": target, "status": exec_res["status"], "summary": san_res}
+    if inj_warnings:
+        out_rec["security_warning"] = True
+        out_rec["injection_warnings"] = inj_warnings
+    _emit(out_rec, args.format, ws)
     return 0 if ok else 1
 
 
 def _cmd_batch(args: argparse.Namespace) -> int:
+    from .context.evidence_store import EvidenceStore, default_evidence_db_path
+    from .scheduler.engine import BoundedExecutionEngine
+
     ws = Path(args.workspace).resolve()
     tasks = _load_json_arg(args.tasks)
     prims = build_default_primitives()
-    with BoundedExecutionEngine(prims, max_workers=args.workers) as engine:
+    workers = max(1, min(32, int(args.workers)))
+    with BoundedExecutionEngine(prims, max_workers=workers) as engine:
         res = engine.execute_batch(tasks, workspace_root=ws, enable_coalescing=not args.no_coalesce)
     summary = {k: v for k, v in res.items() if k != "results"}
     store = EvidenceStore(default_evidence_db_path(ws))
@@ -379,6 +507,9 @@ def _cmd_batch(args: argparse.Namespace) -> int:
 
 
 def _cmd_trace(args: argparse.Namespace) -> int:
+    from .tracing.specializer import mine_and_specialize
+    from .tracing.tracer import TraceRecorder, default_trace_path
+
     ws = Path(args.workspace).resolve()
     recorder = TraceRecorder(default_trace_path(ws))
     prims = build_default_primitives()
@@ -395,7 +526,6 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         summary["traces"] = len(grouped)
         _emit({"op": "trace.analyze", "status": "ok", "summary": summary}, args.format, ws, offload_if_large=False)
         return 0
-    # specialize
     cands = mine_and_specialize(
         grouped,
         prims,
@@ -420,6 +550,8 @@ def _cmd_trace(args: argparse.Namespace) -> int:
 
 
 def _cmd_evidence(args: argparse.Namespace) -> int:
+    from .context.evidence_store import EvidenceStore, default_evidence_db_path
+
     ws = Path(args.workspace).resolve()
     store = EvidenceStore(default_evidence_db_path(ws))
     if args.ev_action == "list":
@@ -428,24 +560,36 @@ def _cmd_evidence(args: argparse.Namespace) -> int:
         return 0
     if args.ev_action == "search":
         hits = store.search(args.target, limit=args.limit)
-        _emit({"op": "evidence.search", "status": "ok", "summary": {"count": len(hits), "hits": hits}}, args.format, ws, offload_if_large=False)
+        safe_hits, inj_w = quarantine_nested_output(hits, source="evidence.search")
+        rec: dict[str, Any] = {"op": "evidence.search", "status": "ok", "summary": {"count": len(safe_hits), "hits": safe_hits}}
+        if inj_w:
+            rec["security_warning"] = True
+            rec["injection_warnings"] = inj_w
+        _emit(rec, args.format, ws, offload_if_large=False)
         return 0
     ls, le = None, None
     if args.lines and ":" in args.lines:
         a, b = args.lines.split(":", 1)
         ls, le = int(a), int(b)
-    blob = store.get(args.target, line_start=ls, line_end=le)
+    blob = store.get(args.target, line_start=ls, line_end=le, quarantine=True)
     if blob is None:
         _emit({"op": "evidence.get", "status": "error", "error": f"Unknown ev_id {args.target}"}, args.format, ws, offload_if_large=False)
         return 1
     if args.format == "json":
         print(json.dumps(blob, indent=2))
     else:
-        print(f"{blob['ev_id']} ({blob['total_lines']}L, {blob['total_bytes']}B)\n{blob['content']}")
+        warn = f" [SECURITY_WARNING: injection patterns stripped {blob['warnings']}]" if blob.get("injection_flagged") else ""
+        print(f"{blob['ev_id']} ({blob['total_lines']}L, {blob['total_bytes']}B){warn}\n{blob['content']}")
     return 0
 
 
 def _cmd_invalidate(args: argparse.Namespace) -> int:
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+
     ws = Path(args.workspace).resolve()
     reg = CapabilityRegistry(
         default_shared_registry_path() if args.scope == "shared" else default_project_registry_path(ws),
@@ -464,6 +608,13 @@ def _cmd_invalidate(args: argparse.Namespace) -> int:
 
 
 def _cmd_stats(args: argparse.Namespace) -> int:
+    from .accounting.economics import load_ledger_summary
+    from .registry.store import (
+        CapabilityRegistry,
+        default_project_registry_path,
+        default_shared_registry_path,
+    )
+
     ws = Path(args.workspace).resolve()
     proj_reg = CapabilityRegistry(default_project_registry_path(ws), scope="project_private")
     shared_reg = CapabilityRegistry(default_shared_registry_path(), scope="shared")
@@ -482,6 +633,8 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> int:
+    from .scheduler.engine import BoundedExecutionEngine
+
     ws = Path(args.workspace).resolve()
     prims = build_default_primitives()
     sizes = [int(x) for x in args.sizes.split(",")]
@@ -500,6 +653,28 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
                 "tasks_per_min": res["tasks_per_min"],
             })
     _emit({"op": "benchmark", "status": "ok", "summary": {"throughput": rows}}, args.format, ws, offload_if_large=False)
+    return 0
+
+
+def _cmd_worker(args: argparse.Namespace) -> int:
+    from .worker_daemon import WorkspaceWorkerServer, start_worker, stop_worker, worker_status
+
+    ws = Path(args.workspace).resolve()
+    action = args.worker_action
+    if action == "serve":
+        srv = WorkspaceWorkerServer(ws, idle_timeout_s=args.idle_timeout, max_workers=args.workers)
+        srv.serve_forever()
+        return 0
+    if action == "start":
+        res = start_worker(ws, idle_timeout_s=args.idle_timeout)
+        _emit({"op": "worker.start", "status": "ok" if res.get("running") else "error", "summary": res}, args.format, ws, offload_if_large=False)
+        return 0 if res.get("running") else 1
+    if action == "stop":
+        res = stop_worker(ws)
+        _emit({"op": "worker.stop", "status": "ok" if res.get("stopped") else "error", "summary": res}, args.format, ws, offload_if_large=False)
+        return 0 if res.get("stopped") else 1
+    res = worker_status(ws)
+    _emit({"op": "worker.status", "status": "ok", "summary": res}, args.format, ws, offload_if_large=False)
     return 0
 
 
@@ -522,6 +697,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", parents=[common], help="Check runtime health, sandbox isolation, and skill installations").set_defaults(func=_cmd_doctor)
+
+    sp = sub.add_parser("exec", parents=[common], help="Unified single-call lookup, route, guard-check, execute, verify, and evidence offload")
+    sp.add_argument("target", help="Primitive/harness ID, JSON spec/batch, @file, or '-' for stdin")
+    sp.add_argument("--inputs", default=None, help="JSON inputs for direct op or harness")
+    sp.add_argument("--workers", type=int, default=4)
+    sp.add_argument("--scope", choices=["project_private", "shared"], default="project_private")
+    sp.add_argument("--activate", action="store_true")
+    sp.add_argument("--record-trace", action="store_true")
+    sp.add_argument("--trace-id", default=None)
+    sp.set_defaults(func=_cmd_exec)
 
     sp = sub.add_parser("inspect", parents=[common], help="Inspect workspace inventory, symbols fingerprint, and registry state")
     sp.add_argument("--max-files", type=int, default=2000)
@@ -597,6 +782,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("benchmark", parents=[common], help="Run quick local throughput benchmark")
     sp.add_argument("--sizes", default="100,1000,10000")
     sp.set_defaults(func=_cmd_benchmark)
+
+    sp = sub.add_parser("worker", parents=[common], help="Manage workspace-scoped persistent worker daemon")
+    sp.add_argument("worker_action", choices=["start", "stop", "status", "serve"])
+    sp.add_argument("--idle-timeout", type=float, default=300.0)
+    sp.add_argument("--workers", type=int, default=4)
+    sp.set_defaults(func=_cmd_worker)
 
     return p
 

@@ -1,0 +1,37 @@
+ M README.md
+ M SKILL.md
+ M benchmarks/verify_math.py
+ M docs/DECISION_LOG.md
+ M docs/INSTALLATION.md
+ M docs/PROJECT_STATE.json
+ M docs/RELEASE_READINESS.md
+ M integrations/claude-code/hooks.example.json
+ M references/mathematics.md
+ M references/routing.md
+ M research/EVIDENCE_LEDGER.csv
+ M research/FORMAL_MODEL.md
+ M research/NEGATIVE_RESULTS.md
+ M src/caveman_jit/cli.py
+ M src/caveman_jit/context/evidence_store.py
+ M src/caveman_jit/context/protocol.py
+ M src/caveman_jit/ir/verifier.py
+ M src/caveman_jit/primitives/research_ops.py
+ M src/caveman_jit/primitives/scientific.py
+ M src/caveman_jit/primitives/swe.py
+ M src/caveman_jit/registry/store.py
+ M src/caveman_jit/router/__init__.py
+ M src/caveman_jit/router/policy.py
+ M src/caveman_jit/sandbox/capabilities.py
+ M src/caveman_jit/sandbox/isolation.py
+ M src/caveman_jit/scheduler/engine.py
+ M src/caveman_jit/verification/oversight.py
+?? benchmarks/phase2_baselines.py
+?? benchmarks/results/phase2_baselines.json
+?? docs/GOVERNANCE_LOG.md
+?? docs/SECURITY_REAUDIT_PHASE2.md
+?? evaluation/
+?? references/workflows.md
+?? research/MATH_AUDIT_PHASE2.md
+?? research/RESULTS_PHASE2.md
+?? src/caveman_jit/runtime.py
+?? tests/test_phase2_security_and_runtime.py

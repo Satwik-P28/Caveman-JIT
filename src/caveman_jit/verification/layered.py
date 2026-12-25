@@ -3,13 +3,35 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import hmac
 import random
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from ..ir.nodes import CJIRProgram
+from ..ir.serializer import canonical_json, compute_content_hash
 from ..ir.types import validate_value
 from ..ir.verifier import verify_cjir
+
+
+def current_env_fingerprint() -> dict[str, str]:
+    return {"python": sys.version.split()[0], "platform": sys.platform}
+
+
+def compute_evidence_hmac(payload: Mapping[str, Any], hmac_key: bytes) -> str:
+    """Compute keyed HMAC-SHA256 binding bundle integrity fields to a local verifier key."""
+    msg = canonical_json(
+        {
+            "program_content_hash": payload.get("program_content_hash", ""),
+            "artifact_sha256": payload.get("artifact_sha256"),
+            "highest_level": payload.get("highest_level"),
+            "layers": payload.get("layers", []),
+            "env_fingerprint": payload.get("env_fingerprint") or {},
+        }
+    ).encode("utf-8")
+    return f"hmac-sha256:{hmac.new(hmac_key, msg, hashlib.sha256).hexdigest()}"
 
 
 @dataclass(frozen=True)
@@ -34,14 +56,37 @@ class VerificationBundle:
     highest_level: str  # "unverified" | "syntactic" | "typed" | "contract" | "pbt" | "smt_proven"
     layers: list[LayerResult] = field(default_factory=list)
     counterexamples: list[dict[str, Any]] = field(default_factory=list)
+    program_content_hash: str = ""
+    artifact_sha256: str | None = None
+    env_fingerprint: dict[str, str] = field(default_factory=current_env_fingerprint)
+    hmac_tag: str | None = None
+
+    def evidence_digest(self) -> str:
+        payload = canonical_json(
+            {
+                "program_content_hash": self.program_content_hash,
+                "artifact_sha256": self.artifact_sha256,
+                "highest_level": self.highest_level,
+                "layers": [lr.to_dict() for lr in self.layers],
+                "env_fingerprint": dict(self.env_fingerprint),
+            }
+        )
+        return f"sha256:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "passed": self.passed,
             "highest_level": self.highest_level,
+            "program_content_hash": self.program_content_hash,
+            "artifact_sha256": self.artifact_sha256,
+            "env_fingerprint": dict(self.env_fingerprint),
+            "evidence_digest": self.evidence_digest(),
             "layers": [lr.to_dict() for lr in self.layers],
             "counterexamples": list(self.counterexamples),
         }
+        if self.hmac_tag is not None:
+            out["evidence_hmac"] = self.hmac_tag
+        return out
 
 
 def check_v0_syntax(code: str | None) -> LayerResult:
@@ -266,29 +311,38 @@ def run_layered_verification(
     test_fn: Callable[[dict[str, Any]], Any] | None = None,
     test_cases: list[dict[str, Any]] | None = None,
     smt_contract: dict[str, Any] | None = None,
+    hmac_key: bytes | None = None,
 ) -> VerificationBundle:
     """Run V0 -> V1 -> V2 -> V3 -> V4 and assign the honest highest achieved level."""
     layers: list[LayerResult] = []
     cx: list[dict[str, Any]] = []
     highest = "unverified"
+    prog_hash = compute_content_hash(program)
+    art_hash = f"sha256:{hashlib.sha256(artifact_code.encode('utf-8')).hexdigest()}" if artifact_code is not None else None
+
+    def _finish(passed: bool) -> VerificationBundle:
+        bundle = VerificationBundle(passed, highest, layers, cx, prog_hash, art_hash)
+        if hmac_key is not None:
+            bundle.hmac_tag = compute_evidence_hmac(bundle.to_dict(), hmac_key)
+        return bundle
 
     v0 = check_v0_syntax(artifact_code)
     layers.append(v0)
     if not v0.passed:
-        return VerificationBundle(False, highest, layers, cx)
+        return _finish(False)
     highest = "syntactic"
 
     v1 = check_v1_typed_cjir(program, available_primitives=available_primitives)
     layers.append(v1)
     if not v1.passed:
-        return VerificationBundle(False, highest, layers, cx)
+        return _finish(False)
     highest = "typed"
 
     if sample_inputs is not None:
         v2 = check_v2_contracts(program, sample_inputs, sample_outputs)
         layers.append(v2)
         if not v2.passed:
-            return VerificationBundle(False, highest, layers, cx)
+            return _finish(False)
         highest = "contract"
 
     if test_fn is not None and test_cases is not None:
@@ -296,7 +350,7 @@ def run_layered_verification(
         layers.append(v3)
         cx.extend(found_cx)
         if not v3.passed:
-            return VerificationBundle(False, highest, layers, cx)
+            return _finish(False)
         highest = "pbt"
 
     if smt_contract is not None:
@@ -310,6 +364,6 @@ def run_layered_verification(
         if v4.passed:
             highest = "smt_proven"
         elif v4.detail != "z3_not_installed":
-            return VerificationBundle(False, highest, layers, cx)
+            return _finish(False)
 
-    return VerificationBundle(True, highest, layers, cx)
+    return _finish(True)

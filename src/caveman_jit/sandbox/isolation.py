@@ -180,9 +180,36 @@ class SandboxResult:
     error: str | None = None
 
 
-_HARNESS_RUNNER_TEMPLATE = r'''
-import json, resource, sys, time
+_CHILD_RUNNER_TEMPLATE = r'''
+import json, os, sys
 
+res_fd = int(sys.argv[1])
+MAX_IN = 2 * 1024 * 1024
+raw = sys.stdin.buffer.read(MAX_IN + 1)
+if len(raw) > MAX_IN:
+    raise RuntimeError("stdin_payload_exceeds_limit")
+req = json.loads(raw.decode("utf-8"))
+ns = {"__name__": "__cjit_harness__"}
+exec(compile(req["code"], "<cjit_untrusted>", "exec"), ns)
+fn = ns.get(req["entrypoint"])
+if not callable(fn):
+    raise RuntimeError(f"Entrypoint {req['entrypoint']!r} not callable")
+out = fn(req["inputs"])
+encoded = json.dumps(out).encode("utf-8")
+with os.fdopen(res_fd, "wb") as wf:
+    wf.write(encoded)
+'''
+
+_HARNESS_RUNNER_TEMPLATE = r'''
+import ctypes, json, math, os, resource, signal, subprocess, sys, threading
+
+# Harden supervisor against ptrace / /proc/pid/mem / /proc/pid/fd inspection by untrusted child
+_libc = ctypes.CDLL("libc.so.6", use_errno=True)
+if _libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE = 4
+    sys.stderr.write("prctl_set_dumpable_failed\n")
+    sys.exit(5)
+
+host_res_fd = int(sys.argv[1])
 MAX_STDIN = 2 * 1024 * 1024
 raw = sys.stdin.buffer.read(MAX_STDIN + 1)
 if len(raw) > MAX_STDIN:
@@ -190,38 +217,119 @@ if len(raw) > MAX_STDIN:
 payload = json.loads(raw.decode("utf-8"))
 
 cpu_s = float(payload["cpu_s"])
-cpu_int = max(1, int(cpu_s))
-resource.setrlimit(resource.RLIMIT_CPU, (cpu_int, cpu_int))
+cpu_int = max(1, int(math.ceil(cpu_s)))
 mem_bytes = max(64, int(payload["mem_mb"])) * 1024 * 1024
-resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
 fsize = max(1024, int(payload["fsize_bytes"]))
-resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
-resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
-resource.setrlimit(resource.RLIMIT_STACK, (8 * 1024 * 1024, 8 * 1024 * 1024))
-if hasattr(resource, "RLIMIT_NPROC"):
-    nproc = int(payload["max_procs"])
-    resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
+nproc = int(payload["max_procs"])
+max_out = int(payload["max_output_bytes"])
 
-nonce = payload["nonce"]
-code = payload["code"]
-inputs = payload["inputs"]
-entry = payload["entrypoint"]
-# Keep nonce & runner locals completely outside untrusted namespace
-ns = {"__name__": "__cjit_harness__"}
-exec(compile(code, "<cjit_untrusted>", "exec"), ns)
-fn = ns.get(entry)
-if not callable(fn):
-    raise RuntimeError(f"Entrypoint {entry!r} not callable")
-t_cpu0 = time.process_time()
-out = fn(inputs)
-cpu_used = time.process_time() - t_cpu0
+def _child_limits():
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_int, cpu_int))
+    resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+    resource.setrlimit(resource.RLIMIT_STACK, (8 * 1024 * 1024, 8 * 1024 * 1024))
+    if hasattr(resource, "RLIMIT_NPROC"):
+        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
+
+r_fd, w_fd = os.pipe()
+os.set_inheritable(w_fd, True)
+child_in = json.dumps({
+    "code": payload["code"],
+    "inputs": payload["inputs"],
+    "entrypoint": payload["entrypoint"],
+}).encode("utf-8")
+
+# Close host_res_fd in child via close_fds=True + pass_fds=(w_fd,); isolate process group
+child = subprocess.Popen(
+    [sys.executable, "-I", "-c", payload["child_code"], str(w_fd)],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    close_fds=True,
+    pass_fds=(w_fd,),
+    start_new_session=True,
+    preexec_fn=_child_limits,
+)
+os.close(w_fd)
+
+def _kill_child_group():
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            child.kill()
+        except OSError:
+            pass
+
+def _drain_pipe(fd_obj, limit, flag, chunks):
+    tot = 0
+    try:
+        while True:
+            b = fd_obj.read(8192)
+            if not b:
+                break
+            tot += len(b)
+            if tot > limit:
+                flag[0] = True
+                _kill_child_group()
+                break
+            chunks.append(b)
+    except OSError:
+        pass
+
+res_chunks, out_chunks, err_chunks = [], [], []
+res_exc, out_exc, err_exc = [False], [False], [False]
+with os.fdopen(r_fd, "rb") as rf:
+    tr = threading.Thread(target=_drain_pipe, args=(rf, max_out, res_exc, res_chunks), daemon=True)
+    to = threading.Thread(target=_drain_pipe, args=(child.stdout, max_out, out_exc, out_chunks), daemon=True)
+    te = threading.Thread(target=_drain_pipe, args=(child.stderr, max_out, err_exc, err_chunks), daemon=True)
+    tr.start(); to.start(); te.start()
+    try:
+        assert child.stdin is not None
+        child.stdin.write(child_in)
+        child.stdin.close()
+    except OSError:
+        pass
+    rc = child.wait()
+    _kill_child_group()  # ensure no lingering grandchildren hold pipe FDs open
+    tr.join(timeout=2.0); to.join(timeout=2.0); te.join(timeout=2.0)
+
+u_stdout = b"".join(out_chunks)
+u_stderr = b"".join(err_chunks)
+if u_stdout:
+    sys.stdout.buffer.write(u_stdout[:max_out])
+    sys.stdout.buffer.flush()
+if u_stderr:
+    sys.stderr.buffer.write(u_stderr[:max_out])
+    sys.stderr.buffer.flush()
+if out_exc[0]:
+    sys.stderr.write(f"output_bytes_exceeded:{max_out}\n")
+    sys.exit(2)
+if err_exc[0]:
+    sys.stderr.write(f"stderr_bytes_exceeded:{max_out}\n")
+    sys.exit(2)
+if res_exc[0]:
+    sys.stderr.write(f"result_bytes_exceeded:{max_out}\n")
+    sys.exit(2)
+
+usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+cpu_used = float(usage.ru_utime + usage.ru_stime)
 if cpu_used > cpu_s:
-    raise RuntimeError(f"cpu_limit_exceeded:{cpu_used:.3f}s>{cpu_s}s")
-encoded = json.dumps(out)
-sys.stdout.write(f"__CJIT_BEGIN_{nonce}__\n")
-sys.stdout.write(encoded)
-sys.stdout.write(f"\n__CJIT_END_{nonce}__\n")
-sys.stdout.flush()
+    sys.stderr.write(f"cpu_limit_exceeded:{cpu_used:.3f}s>{cpu_s}s\n")
+    sys.exit(3)
+if rc != 0:
+    if not u_stderr:
+        sys.stderr.write(f"exit_code:{rc}\n")
+    sys.exit(rc if rc > 0 else 1)
+
+res_raw = b"".join(res_chunks)
+if not res_raw:
+    sys.stderr.write("untrusted_child_exited_without_result\n")
+    sys.exit(4)
+
+with os.fdopen(host_res_fd, "wb") as hf:
+    hf.write(res_raw)
 '''
 
 
@@ -296,94 +404,119 @@ class SandboxedExecutor:
 
         ro_ws = workspace_root if ("FS_READ_WORKSPACE" in cap_set and workspace_root is not None) else None
         tmpfs_size = 16 * 1024 * 1024 if "FS_WRITE_SCRATCH" in cap_set else 1024 * 1024
-        nonce = secrets.token_hex(16)
         payload = json.dumps(
             {
                 "code": code,
+                "child_code": _CHILD_RUNNER_TEMPLATE,
                 "inputs": dict(inputs),
                 "entrypoint": entrypoint,
-                "nonce": nonce,
                 "cpu_s": cpu_limit_s,
                 "mem_mb": mem_limit_mb,
                 "fsize_bytes": max(1024, max_output_bytes),
+                "max_output_bytes": max_output_bytes,
                 "max_procs": 8 if "SUBPROCESS_BOUNDED" not in cap_set else 32,
             }
         ).encode("utf-8")
 
         t0 = time.perf_counter()
-        with tempfile.TemporaryDirectory(prefix="cjit_scratch_") as scratch_tmp:
-            scratch = Path(scratch_tmp) if "FS_WRITE_SCRATCH" in cap_set else None
-            cmd = _base_bwrap_args(
-                st.bwrap_path,
-                scratch_dir=scratch,
-                ro_workspace=ro_ws,
-                tmpfs_size_bytes=tmpfs_size,
-            ) + [
-                st.python_path,
-                "-I",
-                "-c",
-                _HARNESS_RUNNER_TEMPLATE,
-            ]
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env={},
-                start_new_session=True,
-                bufsize=0,
-            )
-            killed = [False]
+        host_r_fd, host_w_fd = os.pipe()
+        os.set_inheritable(host_w_fd, True)
+        res_chunks: list[bytes] = []
+        res_exc = [False]
+        out_chunks: list[bytes] = []
+        err_chunks: list[bytes] = []
+        out_exc = [False]
+        err_exc = [False]
+        timed_out = False
+        rc = -1
 
-            def _kill_pg() -> None:
-                if not killed[0]:
-                    killed[0] = True
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except OSError:
+        try:
+            with tempfile.TemporaryDirectory(prefix="cjit_scratch_") as scratch_tmp:
+                scratch = Path(scratch_tmp) if "FS_WRITE_SCRATCH" in cap_set else None
+                cmd = _base_bwrap_args(
+                    st.bwrap_path,
+                    scratch_dir=scratch,
+                    ro_workspace=ro_ws,
+                    tmpfs_size_bytes=tmpfs_size,
+                ) + [
+                    st.python_path,
+                    "-I",
+                    "-c",
+                    _HARNESS_RUNNER_TEMPLATE,
+                    str(host_w_fd),
+                ]
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    pass_fds=(host_w_fd,),
+                    env={},
+                    start_new_session=True,
+                    bufsize=0,
+                )
+                os.close(host_w_fd)
+                host_w_fd = -1
+
+                killed = [False]
+
+                def _kill_pg() -> None:
+                    if not killed[0]:
+                        killed[0] = True
                         try:
-                            proc.kill()
+                            os.killpg(proc.pid, signal.SIGKILL)
                         except OSError:
-                            pass
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
 
-            out_chunks: list[bytes] = []
-            err_chunks: list[bytes] = []
-            out_exc = [False]
-            err_exc = [False]
-            # Overhead allowance for nonce markers on stdout
-            out_limit = max_output_bytes + 256
-            err_limit = max_output_bytes
+                out_limit = max_output_bytes + 512
+                err_limit = max_output_bytes + 512
+                res_rf = os.fdopen(host_r_fd, "rb")
+                host_r_fd = -1
 
-            t_out = threading.Thread(
-                target=_read_bounded_stream,
-                args=(proc.stdout, out_limit, out_exc, out_chunks, _kill_pg),
-                daemon=True,
-            )
-            t_err = threading.Thread(
-                target=_read_bounded_stream,
-                args=(proc.stderr, err_limit, err_exc, err_chunks, _kill_pg),
-                daemon=True,
-            )
-            t_out.start()
-            t_err.start()
+                t_res = threading.Thread(
+                    target=_read_bounded_stream,
+                    args=(res_rf, max_output_bytes, res_exc, res_chunks, _kill_pg),
+                    daemon=True,
+                )
+                t_out = threading.Thread(
+                    target=_read_bounded_stream,
+                    args=(proc.stdout, out_limit, out_exc, out_chunks, _kill_pg),
+                    daemon=True,
+                )
+                t_err = threading.Thread(
+                    target=_read_bounded_stream,
+                    args=(proc.stderr, err_limit, err_exc, err_chunks, _kill_pg),
+                    daemon=True,
+                )
+                t_res.start()
+                t_out.start()
+                t_err.start()
 
-            try:
-                assert proc.stdin is not None
-                proc.stdin.write(payload)
-                proc.stdin.close()
-            except (BrokenPipeError, OSError):
-                pass
+                try:
+                    assert proc.stdin is not None
+                    proc.stdin.write(payload)
+                    proc.stdin.close()
+                except (BrokenPipeError, OSError):
+                    pass
 
-            timed_out = False
-            try:
-                proc.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _kill_pg()
-                proc.wait(timeout=2.0)
+                try:
+                    rc = proc.wait(timeout=timeout_s)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    _kill_pg()
+                    rc = proc.wait(timeout=2.0)
 
-            t_out.join(timeout=2.0)
-            t_err.join(timeout=2.0)
+                t_res.join(timeout=2.0)
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+        finally:
+            if host_w_fd >= 0:
+                os.close(host_w_fd)
+            if host_r_fd >= 0:
+                os.close(host_r_fd)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         stdout = b"".join(out_chunks).decode("utf-8", errors="replace")
@@ -395,32 +528,19 @@ class SandboxedExecutor:
             return SandboxResult(False, None, stdout[:1024], stderr[:1024], elapsed_ms, st.backend, error=f"output_bytes_exceeded:{max_output_bytes}")
         if err_exc[0]:
             return SandboxResult(False, None, stdout[:1024], stderr[:1024], elapsed_ms, st.backend, error=f"stderr_bytes_exceeded:{max_output_bytes}")
+        if res_exc[0]:
+            return SandboxResult(False, None, stdout[:1024], stderr[:1024], elapsed_ms, st.backend, error=f"result_bytes_exceeded:{max_output_bytes}")
 
-        if proc.returncode != 0:
-            err_msg = stderr.strip() or f"exit_code:{proc.returncode}"
+        if rc != 0:
+            err_msg = stderr.strip() or f"exit_code:{rc}"
             return SandboxResult(False, None, stdout[:4096], stderr[:4096], elapsed_ms, st.backend, error=err_msg[:2000])
 
-        begin = f"__CJIT_BEGIN_{nonce}__\n"
-        end = f"\n__CJIT_END_{nonce}__"
-        if stdout.count(begin) != 1 or stdout.count(end) != 1:
-            return SandboxResult(
-                False,
-                None,
-                stdout[:4096],
-                stderr[:4096],
-                elapsed_ms,
-                st.backend,
-                error="spoofed_or_missing_output_marker",
-            )
-        user_stdout, rest = stdout.split(begin, 1)
-        if end not in rest:
-            return SandboxResult(False, None, stdout[:4096], stderr[:4096], elapsed_ms, st.backend, error="malformed_output_marker")
-        json_blob, trailing = rest.split(end, 1)
-        if trailing.strip():
-            return SandboxResult(False, None, stdout[:4096], stderr[:4096], elapsed_ms, st.backend, error="unexpected_trailing_output")
+        json_blob = b"".join(res_chunks).decode("utf-8", errors="replace").strip()
+        if not json_blob:
+            return SandboxResult(False, None, stdout[:4096], stderr[:4096], elapsed_ms, st.backend, error="missing_result_pipe_payload")
         try:
             parsed = json.loads(json_blob)
         except json.JSONDecodeError as exc:
-            return SandboxResult(False, None, user_stdout[:4096], stderr[:4096], elapsed_ms, st.backend, error=f"invalid_json_output:{exc}")
+            return SandboxResult(False, None, stdout[:4096], stderr[:4096], elapsed_ms, st.backend, error=f"invalid_json_output:{exc}")
 
-        return SandboxResult(True, parsed, user_stdout[:4096], stderr[:4096], elapsed_ms, st.backend)
+        return SandboxResult(True, parsed, stdout[:4096], stderr[:4096], elapsed_ms, st.backend)

@@ -49,7 +49,12 @@ def main() -> int:
             origin_adapter="claude-code",
             origin_model="claude-host",
         )
-        ver = run_layered_verification(prog, available_primitives=prims.all_specs(), sample_inputs={})
+        ver = run_layered_verification(
+            prog,
+            available_primitives=prims.all_specs(),
+            sample_inputs={},
+            hmac_key=proj_reg.verifier_hmac_key,
+        )
         hid = proj_reg.register_harness(
             prog,
             dependencies={"python_ast_schema": "3.12"},

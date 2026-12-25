@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -146,7 +147,7 @@ def _save_manifest_atomic(path: Path, data: dict[str, Any]) -> None:
 
 def _target_paths(target: str, scope: str, project_root: Path | None) -> list[tuple[str, Path]]:
     home = Path.home()
-    targets = ["claude", "codex"] if target == "all" else [target]
+    targets = ["claude", "codex", "gemini"] if target == "all" else [target]
     out: list[tuple[str, Path]] = []
     seen: set[Path] = set()
     for t in targets:
@@ -154,7 +155,7 @@ def _target_paths(target: str, scope: str, project_root: Path | None) -> list[tu
             assert project_root is not None
             if t == "claude":
                 p = project_root / ".claude" / "skills" / SKILL_NAME
-            elif t in {"codex", "antigravity"}:
+            elif t in {"codex", "gemini", "antigravity"}:
                 p = project_root / ".agents" / "skills" / SKILL_NAME
             else:
                 raise ValueError(f"Unknown target: {t}")
@@ -163,6 +164,8 @@ def _target_paths(target: str, scope: str, project_root: Path | None) -> list[tu
                 p = home / ".claude" / "skills" / SKILL_NAME
             elif t == "codex":
                 p = home / ".agents" / "skills" / SKILL_NAME
+            elif t == "gemini":
+                p = home / ".gemini" / "skills" / SKILL_NAME
             elif t == "antigravity":
                 p = home / ".gemini" / "config" / "skills" / SKILL_NAME
             else:
@@ -183,22 +186,32 @@ def _allowed_uninstall_paths(scope: str, project_root: Path | None) -> set[Path]
     else:
         allowed.add(home / ".claude" / "skills" / SKILL_NAME)
         allowed.add(home / ".agents" / "skills" / SKILL_NAME)
+        allowed.add(home / ".gemini" / "skills" / SKILL_NAME)
         allowed.add(home / ".gemini" / "config" / "skills" / SKILL_NAME)
         allowed.add(home / ".local" / "bin" / "cjit")
     return allowed
 
 
 def _install_skill_link(dest: Path, *, mode: str = "symlink", force: bool = False, dry_run: bool = False) -> str:
-    if dest.exists() or dest.is_symlink():
+    try:
+        st = os.lstat(dest)
+        exists = True
+    except FileNotFoundError:
+        st = None
+        exists = False
+    if exists and st is not None:
+        is_sym = stat.S_ISLNK(st.st_mode)
         if not force:
-            if dest.is_symlink() and dest.resolve() == REPO_ROOT.resolve():
+            if is_sym and dest.resolve() == REPO_ROOT.resolve():
                 return "already_installed"
             raise FileExistsError(f"Refusing to overwrite existing path {dest} without --force")
         if not dry_run:
-            if dest.is_symlink() or dest.is_file():
+            if is_sym or stat.S_ISREG(st.st_mode):
                 dest.unlink()
-            else:
+            elif stat.S_ISDIR(st.st_mode):
                 shutil.rmtree(dest)
+            else:
+                raise PermissionError(f"Refusing to remove non-regular destination {dest}")
     if dry_run:
         return f"would_{mode}:{dest}"
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -213,11 +226,20 @@ def _install_skill_link(dest: Path, *, mode: str = "symlink", force: bool = Fals
     return mode
 
 
+def _resolve_fast_python() -> str:
+    """Resolve real Python interpreter avoiding slow pyenv shims when /usr/bin/python3 exists."""
+    candidate = Path("/usr/bin/python3")
+    if candidate.exists() and os.access(candidate, os.X_OK):
+        return str(candidate.resolve())
+    return str(Path(sys.executable).resolve())
+
+
 def _install_cli_shim(bin_dir: Path, *, dry_run: bool = False, force: bool = False) -> tuple[Path, str]:
     shim = bin_dir / "cjit"
     script_target = REPO_ROOT / "scripts" / "cjit"
+    py_bin = shlex.quote(_resolve_fast_python())
     quoted = shlex.quote(str(script_target))
-    content = f'#!/usr/bin/env bash\nexec python3 {quoted} "$@"\n'
+    content = f'#!/usr/bin/env bash\nexec {py_bin} -S {quoted} "$@"\n'
     if shim.exists() or shim.is_symlink():
         if (
             not force
@@ -336,6 +358,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     paths = {
         "claude_user": home / ".claude" / "skills" / SKILL_NAME,
         "codex_user": home / ".agents" / "skills" / SKILL_NAME,
+        "gemini_user": home / ".gemini" / "skills" / SKILL_NAME,
         "antigravity_user": home / ".gemini" / "config" / "skills" / SKILL_NAME,
         "cli_shim": home / ".local" / "bin" / "cjit",
         "claude_project": proj_root / ".claude" / "skills" / SKILL_NAME,
@@ -349,7 +372,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Caveman JIT Agent Skill installer and validator")
     p.add_argument("--validate-skill", action="store_true", help="Validate SKILL.md against Agent Skills + Codex rules")
-    p.add_argument("--target", choices=["claude", "codex", "antigravity", "all"], default="all")
+    p.add_argument("--target", choices=["claude", "codex", "gemini", "antigravity", "all"], default="all")
     p.add_argument("--scope", choices=["project", "user"], default="user")
     p.add_argument("--project", default=None, help="Project root for --scope=project")
     p.add_argument("--mode", choices=["symlink", "copy"], default="symlink")

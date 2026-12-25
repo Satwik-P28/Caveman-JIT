@@ -58,6 +58,8 @@ def evaluate_guards(
         elif kind == "dep_fingerprint":
             if deps.get(target) != expected:
                 return False, f"guard_miss:dep_fingerprint:{target}"
+        else:
+            return False, f"guard_miss:unknown_kind:{kind}"
     return True, "ok"
 
 

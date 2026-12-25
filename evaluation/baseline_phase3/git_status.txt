@@ -1,0 +1,62 @@
+ M README.md
+ M SKILL.md
+ M benchmarks/verify_math.py
+ M docs/DECISION_LOG.md
+ M docs/INSTALLATION.md
+ M docs/PROJECT_STATE.json
+ M docs/RELEASE_READINESS.md
+ M install/install.py
+ M integrations/claude-code/hooks.example.json
+ M pyproject.toml
+ M references/mathematics.md
+ M references/routing.md
+ M research/EVIDENCE_LEDGER.csv
+ M research/FORMAL_MODEL.md
+ M research/NEGATIVE_RESULTS.md
+ M scripts/cjit
+ M src/caveman_jit/__init__.py
+ M src/caveman_jit/adapters/hosts.py
+ M src/caveman_jit/cli.py
+ M src/caveman_jit/context/__init__.py
+ M src/caveman_jit/context/evidence_store.py
+ M src/caveman_jit/context/filters.py
+ M src/caveman_jit/context/protocol.py
+ M src/caveman_jit/context/selection.py
+ M src/caveman_jit/ir/verifier.py
+ M src/caveman_jit/optimization/graph_opt.py
+ M src/caveman_jit/primitives/research_ops.py
+ M src/caveman_jit/primitives/scientific.py
+ M src/caveman_jit/primitives/swe.py
+ M src/caveman_jit/registry/store.py
+ M src/caveman_jit/router/__init__.py
+ M src/caveman_jit/router/policy.py
+ M src/caveman_jit/sandbox/capabilities.py
+ M src/caveman_jit/sandbox/isolation.py
+ M src/caveman_jit/scheduler/engine.py
+ M src/caveman_jit/tracing/specializer.py
+ M src/caveman_jit/verification/layered.py
+ M src/caveman_jit/verification/oversight.py
+ M tests/test_installer_integrations.py
+?? benchmarks/phase2_baselines.py
+?? benchmarks/phase3_suite.py
+?? benchmarks/results/phase2_baselines.json
+?? benchmarks/results/phase3_results.json
+?? docs/GOVERNANCE_LOG.md
+?? docs/PHASE3_ARCHITECTURE.md
+?? docs/PHASE3_SECURITY_AUDIT.md
+?? docs/SECURITY_REAUDIT_PHASE2.md
+?? evaluation/
+?? install/package_release.py
+?? references/workflows.md
+?? research/MATH_AUDIT_PHASE2.md
+?? research/PHASE3_RESEARCH_PROTOCOL.md
+?? research/PHASE3_RESULTS.md
+?? research/RESULTS_PHASE2.md
+?? src/caveman_jit/context/streaming.py
+?? src/caveman_jit/router/bandit.py
+?? src/caveman_jit/runtime.py
+?? src/caveman_jit/worker_daemon.py
+?? tests/test_phase2_security_and_runtime.py
+?? tests/test_phase3_native_and_worker.py
+?? tests/test_phase3_routing_and_context.py
+?? tests/test_phase3_security_and_runtime.py

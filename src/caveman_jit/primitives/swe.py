@@ -5,7 +5,11 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
+import shutil
+import stat
+import subprocess
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -14,6 +18,40 @@ from typing import Any
 from ..ir.types import CJIRType
 from ..sandbox.capabilities import SafePathResolver
 from .base import PrimitiveLibrary, PrimitiveSpec
+
+MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024
+
+
+def _read_bytes_nofollow(path: Path, max_bytes: int = MAX_WORKSPACE_FILE_BYTES) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing non-regular file: {path.name}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"File exceeds {max_bytes} byte safety limit: {path.name}")
+            chunks.append(buf)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _read_text_nofollow(
+    path: Path,
+    *,
+    max_bytes: int = MAX_WORKSPACE_FILE_BYTES,
+    errors: str = "replace",
+) -> str:
+    return _read_bytes_nofollow(path, max_bytes=max_bytes).decode("utf-8", errors=errors)
+
 
 _IGNORE_DIRS = frozenset(
     {".git", ".cjit", "__pycache__", ".pytest_cache", ".mypy_cache", "node_modules", ".venv", "venv", "dist", "build"}
@@ -44,19 +82,34 @@ _REGEX_SYMBOLS = {
 }
 
 
-def _iter_workspace_files(root: Path, extensions: list[str] | None = None, max_files: int = 2000) -> list[Path]:
+def _iter_workspace_files(
+    root: Path,
+    extensions: list[str] | None = None,
+    max_files: int = 2000,
+    max_file_bytes: int = MAX_WORKSPACE_FILE_BYTES,
+) -> list[Path]:
     ext_set = {e if e.startswith(".") else f".{e}" for e in extensions} if extensions else None
     results: list[Path] = []
-    for p in sorted(root.rglob("*")):
-        if len(results) >= max_files:
-            break
-        if any(part in _IGNORE_DIRS for part in p.relative_to(root).parts):
-            continue
-        if p.is_symlink() or not p.is_file():
-            continue
-        if ext_set is not None and p.suffix not in ext_set:
-            continue
-        results.append(p)
+    for cur_dir, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        cur_path = Path(cur_dir)
+        dirs[:] = sorted(
+            d for d in dirs if d not in _IGNORE_DIRS and not (cur_path / d).is_symlink()
+        )
+        for fname in sorted(files):
+            if len(results) >= max_files:
+                return results
+            p = cur_path / fname
+            if p.is_symlink():
+                continue
+            if ext_set is not None and p.suffix not in ext_set:
+                continue
+            try:
+                st = os.lstat(p)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > max_file_bytes:
+                    continue
+            except OSError:
+                continue
+            results.append(p)
     return results
 
 
@@ -74,7 +127,10 @@ def repo_inventory(
     entries: list[dict[str, Any]] = []
     for f in files:
         rel = str(f.relative_to(resolver.root))
-        raw = f.read_bytes()
+        try:
+            raw = _read_bytes_nofollow(f)
+        except (OSError, ValueError):
+            continue
         digest = hashlib.sha256(raw).hexdigest()[:12]
         h.update(f"{rel}:{digest}\n".encode("utf-8"))
         loc = raw.count(b"\n") + (1 if raw and not raw.endswith(b"\n") else 0)
@@ -96,7 +152,7 @@ def repo_inventory(
 
 
 def _extract_python_symbols(path: Path, rel: str) -> list[dict[str, Any]]:
-    src = path.read_text(encoding="utf-8", errors="replace")
+    src = _read_text_nofollow(path, errors="replace")
     tree = ast.parse(src, filename=rel)
     symbols: list[dict[str, Any]] = []
     for node in tree.body:
@@ -149,7 +205,7 @@ def symbol_extract(
             lang = _EXT_LANG.get(f.suffix)
             pat = _REGEX_SYMBOLS.get(lang or "")
             if pat is not None:
-                for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                for lineno, line in enumerate(_read_text_nofollow(f, errors="replace").splitlines(), 1):
                     m = pat.search(line)
                     if m:
                         name = next((g for g in m.groups() if g), "")
@@ -177,7 +233,7 @@ def ast_query(
             continue
         rel = str(f.relative_to(resolver.root))
         try:
-            tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"), filename=rel)
+            tree = ast.parse(_read_text_nofollow(f, errors="replace"), filename=rel)
         except SyntaxError as exc:
             findings.append({"file": rel, "line": exc.lineno or 0, "kind": "syntax_error", "detail": str(exc.msg)})
             continue
@@ -272,7 +328,7 @@ def import_dep_graph(workspace_root: str = ".") -> dict[str, Any]:
     for mod, rel in sorted(mod_to_file.items()):
         f = resolver.root / rel
         try:
-            tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"), filename=rel)
+            tree = ast.parse(_read_text_nofollow(f, errors="replace"), filename=rel)
         except SyntaxError:
             continue
         seen_deps: set[str] = set()
@@ -348,7 +404,7 @@ def duplicate_detect(
     buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for f in py_files:
         rel = str(f.relative_to(resolver.root))
-        lines = [ln.strip() for ln in f.read_text(encoding="utf-8", errors="replace").splitlines()]
+        lines = [ln.strip() for ln in _read_text_nofollow(f, errors="replace").splitlines()]
         clean = [(i + 1, ln) for i, ln in enumerate(lines) if ln and not ln.startswith("#")]
         for i in range(0, len(clean) - min_lines + 1):
             window = clean[i : i + min_lines]
@@ -376,7 +432,7 @@ def test_discover(workspace_root: str = ".") -> dict[str, Any]:
             continue
         rel = str(f.relative_to(resolver.root))
         try:
-            tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"), filename=rel)
+            tree = ast.parse(_read_text_nofollow(f, errors="replace"), filename=rel)
         except SyntaxError:
             continue
         cases: list[str] = []
@@ -399,7 +455,7 @@ def config_validate(path: str, workspace_root: str = ".") -> dict[str, Any]:
     """Validate JSON or TOML configuration syntax and basic top-level schema."""
     resolver = SafePathResolver(workspace_root)
     target = resolver.resolve(path, must_exist=True)
-    text = target.read_text(encoding="utf-8")
+    text = _read_text_nofollow(target, errors="strict")
     if target.suffix == ".json":
         obj = json.loads(text)
         return {"valid": True, "format": "json", "top_keys": sorted(obj.keys()) if isinstance(obj, dict) else []}
@@ -407,6 +463,112 @@ def config_validate(path: str, workspace_root: str = ".") -> dict[str, Any]:
         obj = tomllib.loads(text)
         return {"valid": True, "format": "toml", "top_keys": sorted(obj.keys())}
     raise ValueError(f"Unsupported config format: {target.suffix!r} (supported: .json, .toml)")
+
+
+def _rg_structured_search(
+    root: Path,
+    resolver: SafePathResolver,
+    pattern: str,
+    extensions: list[str] | None,
+    max_hits: int,
+    ignore_case: bool,
+) -> dict[str, Any] | None:
+    rg_bin = shutil.which("rg")
+    if not rg_bin:
+        return None
+    cmd = [
+        rg_bin,
+        "--json",
+        "--no-config",
+        "--no-ignore",
+        "--hidden",
+        "--no-follow",
+        "--max-filesize",
+        str(MAX_WORKSPACE_FILE_BYTES),
+        "-m",
+        str(max_hits + 1),
+    ]
+    if ignore_case:
+        cmd.append("-i")
+    if extensions:
+        for ext in extensions:
+            norm = ext if ext.startswith(".") else f".{ext}"
+            cmd.extend(["--glob", f"*{norm}"])
+    for d in sorted(_IGNORE_DIRS):
+        cmd.extend(["--glob", f"!{d}/**", "--glob", f"!**/{d}/**"])
+    cmd.extend(["-e", pattern, "--", "."])
+
+    hits: list[dict[str, Any]] = []
+    truncated = False
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            if not raw_line.strip():
+                continue
+            try:
+                ev = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("type") != "match":
+                continue
+            data = ev.get("data", {})
+            path_obj = data.get("path", {})
+            rel = path_obj.get("text")
+            if not rel:
+                continue
+            if rel.startswith("./"):
+                rel = rel[2:]
+            lines_obj = data.get("lines", {})
+            line_text = lines_obj.get("text")
+            if line_text is None:
+                # Non-UTF-8 bytes output from rg -> skip identically to UnicodeDecodeError
+                continue
+            if any(part in _IGNORE_DIRS for part in Path(rel).parts[:-1]):
+                continue
+            try:
+                resolved = resolver.resolve(rel, must_exist=True)
+                rel = str(resolved.relative_to(root))
+            except Exception:
+                continue
+            if len(hits) >= max_hits:
+                truncated = True
+                proc.terminate()
+                break
+            hits.append(
+                {
+                    "file": rel,
+                    "line": int(data.get("line_number", 0)),
+                    "text": line_text.rstrip("\r\n")[:200],
+                }
+            )
+    finally:
+        try:
+            rc = proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1.0)
+            rc = -9
+
+    # rc==2 in rg indicates regex engine mismatch (e.g. lookahead) or I/O error -> fall back cleanly
+    if not truncated and rc not in (0, 1):
+        return None
+    hits.sort(key=lambda h: (h["file"], h["line"]))
+    return {
+        "pattern": pattern,
+        "hit_count": len(hits),
+        "truncated": truncated,
+        "hits": hits,
+        "backend": "rg",
+    }
 
 
 def structured_search(
@@ -417,10 +579,25 @@ def structured_search(
     ignore_case: bool = False,
 ) -> dict[str, Any]:
     """Bounded regex search returning exact file:line matches inside workspace."""
+    if len(pattern) > 512:
+        raise ValueError("Regex pattern exceeds 512 char safety limit")
+    max_hits = max(1, min(500, int(max_hits)))
     resolver = SafePathResolver(workspace_root)
     flags = re.IGNORECASE if ignore_case else 0
     rx = re.compile(pattern, flags)
-    files = _iter_workspace_files(resolver.root, extensions=extensions, max_files=1000)
+
+    rg_res = _rg_structured_search(
+        resolver.root,
+        resolver,
+        pattern,
+        extensions=extensions,
+        max_hits=max_hits,
+        ignore_case=ignore_case,
+    )
+    if rg_res is not None:
+        return rg_res
+
+    files = _iter_workspace_files(resolver.root, extensions=extensions, max_files=50_000)
     hits: list[dict[str, Any]] = []
     truncated = False
     for f in files:
@@ -429,8 +606,8 @@ def structured_search(
             break
         rel = str(f.relative_to(resolver.root))
         try:
-            content = f.read_text(encoding="utf-8", errors="strict")
-        except UnicodeDecodeError:
+            content = _read_text_nofollow(f, errors="strict")
+        except (UnicodeDecodeError, OSError, ValueError):
             continue
         for lineno, line in enumerate(content.splitlines(), 1):
             if rx.search(line):
@@ -438,7 +615,13 @@ def structured_search(
                 if len(hits) >= max_hits:
                     truncated = True
                     break
-    return {"pattern": pattern, "hit_count": len(hits), "truncated": truncated, "hits": hits}
+    return {
+        "pattern": pattern,
+        "hit_count": len(hits),
+        "truncated": truncated,
+        "hits": hits,
+        "backend": "python",
+    }
 
 
 def diff_regression(

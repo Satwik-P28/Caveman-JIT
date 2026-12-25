@@ -1,5 +1,5 @@
 {
-  "_comment": "Optional opt-in Claude Code hooks template. Never installed automatically without explicit approval.",
+  "_comment": "Optional opt-in Claude Code hooks template. Never installed automatically without explicit user approval. Intentionally avoids PreToolUse shell-rewriting (JetBrains 2026 RTK trial showed naive CLI output-rewriting hooks caused +7.6% to +24% higher token costs via retries/re-reads).",
   "hooks": {
     "SessionStart": [
       {

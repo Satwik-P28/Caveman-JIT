@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import csv
+import io
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -13,17 +16,40 @@ from .base import PrimitiveLibrary, PrimitiveSpec
 
 _ARXIV_RE = re.compile(r"arxiv\.org/(abs|html|pdf)/\d{4}\.\d{4,5}", re.I)
 _DOI_RE = re.compile(r"10\.\d{4,9}/\S+", re.I)
+_MAX_LEDGER_BYTES = 20 * 1024 * 1024
+
+
+def _read_text_nofollow(path: Path, max_bytes: int = _MAX_LEDGER_BYTES) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing non-regular file: {path.name}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError("Citation ledger exceeds 20MB safety limit")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
 
 
 def citation_validate(path: str, workspace_root: str = ".") -> dict[str, Any]:
     """Validate CSV evidence ledger rows (required columns, valid URLs/IDs, duplicates)."""
     resolver = SafePathResolver(workspace_root)
     target = resolver.resolve(path, must_exist=True)
+    text = _read_text_nofollow(target, _MAX_LEDGER_BYTES)
     required = ["id", "bibliographic_citation", "primary_url", "publication_status", "verified_results"]
-    with target.open("r", encoding="utf-8", newline="") as fh:
-        reader = csv.DictReader(fh)
-        cols = list(reader.fieldnames or [])
-        rows = list(reader)
+    reader = csv.DictReader(io.StringIO(text))
+    cols = list(reader.fieldnames or [])
+    rows = list(reader)
     missing_cols = [c for c in required if c not in cols]
     issues: list[dict[str, Any]] = []
     seen_ids: set[str] = set()

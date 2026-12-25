@@ -58,13 +58,14 @@ def conformal_risk_control_threshold(
 ) -> dict[str, Any]:
     """Theorem 4B (Angelopoulos et al., ICLR 2024): finite-sample CRC threshold calibration.
 
-    calib_scores_loss: list of (risk_score_i, loss_i_if_accepted) where accepting iff risk_score <= lam
-    makes loss L_i(lam) monotone non-decreasing in lam (equivalently non-increasing in strictness -lam).
-    We choose the largest acceptance threshold lam whose conservative empirical risk <= alpha.
+    Note on statistical assumption: the E[L_{n+1}(lam)] <= alpha guarantee requires
+    exchangeability between calibration and test points. Adaptive routing and regime-shift
+    invalidation introduce selection bias and distribution shift, so re-calibration or
+    reject-all fallback (`reject_all_required=True`) is required after regime changes.
     """
     n = len(calib_scores_loss)
     if n == 0:
-        return {"calibrated": False, "threshold": None, "reason": "empty_calibration_set"}
+        return {"calibrated": False, "threshold": None, "reject_all_required": True, "fallback_action": "abstain_escalate", "reason": "empty_calibration_set"}
     if loss_bound_b <= 0.0:
         raise ValueError("loss_bound_b must be > 0")
     for _, loss in calib_scores_loss:
@@ -73,7 +74,9 @@ def conformal_risk_control_threshold(
     if loss_bound_b / (n + 1) > alpha:
         return {
             "calibrated": False,
-            "threshold": float("-inf"),
+            "threshold": None,
+            "reject_all_required": True,
+            "fallback_action": "abstain_escalate",
             "reason": f"insufficient_samples_for_alpha:B/(n+1)={loss_bound_b/(n+1):.4f}>{alpha}",
         }
     candidates = sorted({s for s, _ in calib_scores_loss})
@@ -85,9 +88,12 @@ def conformal_risk_control_threshold(
         if bound <= alpha:
             best_lam = lam
             best_bound = bound
+    reject_all = best_lam == float("-inf")
     return {
-        "calibrated": best_lam != float("-inf"),
-        "threshold": best_lam if best_lam != float("-inf") else None,
+        "calibrated": not reject_all,
+        "threshold": None if reject_all else best_lam,
+        "reject_all_required": reject_all,
+        "fallback_action": "abstain_escalate" if reject_all else "accept_up_to_threshold",
         "risk_upper_bound": best_bound,
         "alpha": alpha,
         "n_calib": n,

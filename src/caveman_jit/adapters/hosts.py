@@ -71,14 +71,14 @@ HOST_ADAPTERS: dict[str, HostAdapter] = {
     ),
     "gemini-cli": HostAdapter(
         id="gemini-cli",
-        display_name="Gemini CLI (Descriptor Only)",
+        display_name="Gemini CLI",
         project_skill_dir=".agents/skills/caveman-jit",
         user_skill_dir="~/.gemini/skills/caveman-jit",
         supports_pre_post_hooks=False,
         supports_description_catalog=True,
         supports_token_telemetry=False,
-        invocation_hint="Load SKILL.md and invoke `cjit` CLI",
-        notes="Portable CLI fallback; host-specific installer target not bundled in v0.1.0.",
+        invocation_hint="Auto-discovered via .agents/skills/caveman-jit or ~/.gemini/skills/caveman-jit",
+        notes="Native Phase III installer target (--target gemini); invokes `cjit` CLI directly.",
     ),
     "cli": HostAdapter(
         id="cli",

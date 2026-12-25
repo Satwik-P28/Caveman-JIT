@@ -166,6 +166,40 @@ def verify_proposition_5_submodularity() -> None:
     print("[OK] Proposition 5 verified (Z3 universal proof of monotonicity + submodularity)")
 
 
+def verify_conservative_statistical_bounds() -> None:
+    """Verify exact Clopper-Pearson Beta(k,1) and Garwood Poisson LCB bounds in router/policy.py."""
+    import math
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    src = str(root / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    from caveman_jit.router.policy import beta_lcb_exact, evaluate_compilation_economics, poisson_lcb_exact
+
+    # 1. Exact k=1 Garwood limit: P(Pois(lam) >= 1) = 1 - exp(-lam) = tail => lam = -ln(1 - tail)
+    assert abs(poisson_lcb_exact(1, 0.05) - (-math.log1p(-0.05))) < 1e-12
+    # Zero observed uses -> 0.0 conservative lower bound
+    assert poisson_lcb_exact(0, 0.05) == 0.0
+    # Monotonicity across k=1..10
+    vals = [poisson_lcb_exact(k, 0.05) for k in range(1, 11)]
+    assert all(vals[i] < vals[i + 1] for i in range(len(vals) - 1))
+
+    # 2. Zero-trial uninformative Beta(1, 1) under robust_lcb=True MUST refuse ungrounded compile
+    assert beta_lcb_exact(1.0, 1.0, 0.05) == 0.0
+    econ0 = evaluate_compilation_economics(
+        m0=2000, m_h=150, k_setup=1800, expected_uses=10, use_robust_lcb=True
+    )
+    assert not econ0.admit and econ0.reason == "theorem1_negative_delta"
+
+    # 3. 20/20 observed successes with expected reuse admits when savings exceed risk
+    econ20 = evaluate_compilation_economics(
+        m0=2000, m_h=150, k_setup=500, expected_uses=20,
+        use_robust_lcb=True, observed_pg=(20, 0), observed_pv=(20, 0), observed_uses_count=20,
+    )
+    assert econ20.admit
+    print("[OK] Statistical LCB & zero-pseudo-obs checks verified (Clopper-Pearson + Garwood exact)")
+
+
 def main() -> int:
     try:
         verify_theorem_1_and_counterexample_1()
@@ -173,6 +207,7 @@ def main() -> int:
         verify_theorem_3_ski_rental_and_counterexample_2()
         verify_theorem_4_correlated_verifiers_and_crc()
         verify_proposition_5_submodularity()
+        verify_conservative_statistical_bounds()
     except Exception as exc:
         print(f"VERIFICATION_FAILED: {exc}", file=sys.stderr)
         return 1

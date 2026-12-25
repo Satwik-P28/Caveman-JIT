@@ -10,3 +10,7 @@ build/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.verifier.key
+.env
+.env.*
+evaluation/live_runs/

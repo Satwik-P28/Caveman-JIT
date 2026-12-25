@@ -1,0 +1,14 @@
+{
+  "status": "ok",
+  "artifact": "/tmp/tmp.Toyed000RZ/benchmarks/results/latest.json",
+  "high_churn_levels": [
+    "L4"
+  ],
+  "one_off_levels": [
+    "L4"
+  ],
+  "H_vs_A_pct": 67.75,
+  "claude_jit_vs_vanilla_pct": 67.49,
+  "codex_jit_vs_vanilla_pct": 68.12,
+  "filter_preservation": "4/4"
+}

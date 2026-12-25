@@ -59,20 +59,32 @@ def test_installer_user_and_project_lifecycle_preserves_unrelated(tmp_path: Path
     assert not (fake_home / ".claude" / "skills" / "caveman-jit").exists()
     assert (unrelated / "SKILL.md").exists()
 
-    # 3. Install both (Claude + Codex) user-global + CLI shim
+    # 3. Install all (Claude + Codex + Gemini) user-global + fast direct-Python CLI shim
     r2 = _run_installer(["--target", "all", "--scope", "user"], fake_home)
     assert r2.returncode == 0, r2.stderr
     assert (fake_home / ".claude" / "skills" / "caveman-jit" / "SKILL.md").exists()
     assert (fake_home / ".agents" / "skills" / "caveman-jit" / "SKILL.md").exists()
-    assert (fake_home / ".local" / "bin" / "cjit").exists()
+    assert (fake_home / ".gemini" / "skills" / "caveman-jit" / "SKILL.md").exists()
+    shim = fake_home / ".local" / "bin" / "cjit"
+    assert shim.exists()
+    assert " -S " in shim.read_text(encoding="utf-8")
 
     # 4. Uninstall cleanly
     u = _run_installer(["--scope", "user", "--uninstall"], fake_home)
     assert u.returncode == 0, u.stderr
     assert not (fake_home / ".claude" / "skills" / "caveman-jit").exists()
     assert not (fake_home / ".agents" / "skills" / "caveman-jit").exists()
+    assert not (fake_home / ".gemini" / "skills" / "caveman-jit").exists()
     assert not (fake_home / ".local" / "bin" / "cjit").exists()
     assert (unrelated / "SKILL.md").exists()
+
+    # 4b. Gemini standalone user install & rollback
+    rg = _run_installer(["--target", "gemini", "--scope", "user"], fake_home)
+    assert rg.returncode == 0, rg.stderr
+    assert (fake_home / ".gemini" / "skills" / "caveman-jit" / "SKILL.md").exists()
+    rbg = _run_installer(["--scope", "user", "--rollback"], fake_home)
+    assert rbg.returncode == 0, rbg.stderr
+    assert not (fake_home / ".gemini" / "skills" / "caveman-jit").exists()
 
     # 5. Project-local install + uninstall
     proj = tmp_path / "proj"

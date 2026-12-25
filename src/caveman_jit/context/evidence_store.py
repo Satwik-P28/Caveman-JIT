@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
+
+from ..sandbox.prompt_guard import quarantine_external_text
 
 
 def default_evidence_db_path(workspace_root: Path | str) -> Path:
@@ -22,14 +25,14 @@ class EvidenceStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(str(self.db_path), timeout=5.0)
+        con = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         con.row_factory = sqlite3.Row
-        con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA busy_timeout=5000")
         return con
 
     def _init_schema(self) -> None:
-        with self._connect() as con:
+        with closing(self._connect()) as con:
+            con.execute("PRAGMA journal_mode=WAL")
             con.execute(
                 """
                 CREATE TABLE IF NOT EXISTS blobs (
@@ -59,31 +62,27 @@ class EvidenceStore:
         ev_id = f"ev:{hashlib.sha256(raw).hexdigest()[:12]}"
         lines = content.splitlines()
         line_count = len(lines)
-        con = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
-        try:
-            con.execute("PRAGMA journal_mode=WAL")
-            con.execute("PRAGMA busy_timeout=5000")
-            con.execute("BEGIN IMMEDIATE")
-            cur = con.execute(
-                "INSERT OR IGNORE INTO blobs (ev_id, source, content, byte_len, line_count, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (ev_id, source, content, len(raw), line_count, time.time()),
-            )
-            if cur.rowcount == 1:
-                chunk_size = 40
-                for start in range(0, max(1, line_count), chunk_size):
-                    chunk_lines = lines[start : start + chunk_size]
-                    con.execute(
-                        "INSERT INTO chunks_fts (ev_id, line_start, line_end, text) VALUES (?, ?, ?, ?)",
-                        (ev_id, start + 1, start + len(chunk_lines), "\n".join(chunk_lines)),
-                    )
-            con.execute("COMMIT")
-        except Exception:
-            if con.in_transaction:
-                con.execute("ROLLBACK")
-            raise
-        finally:
-            con.close()
+        with closing(self._connect()) as con:
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO blobs (ev_id, source, content, byte_len, line_count, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (ev_id, source, content, len(raw), line_count, time.time()),
+                )
+                if cur.rowcount == 1:
+                    chunk_size = 40
+                    for start in range(0, max(1, line_count), chunk_size):
+                        chunk_lines = lines[start : start + chunk_size]
+                        con.execute(
+                            "INSERT INTO chunks_fts (ev_id, line_start, line_end, text) VALUES (?, ?, ?, ?)",
+                            (ev_id, start + 1, start + len(chunk_lines), "\n".join(chunk_lines)),
+                        )
+                con.execute("COMMIT")
+            except Exception:
+                if con.in_transaction:
+                    con.execute("ROLLBACK")
+                raise
         return {
             "ev_id": ev_id,
             "source": source,
@@ -98,8 +97,9 @@ class EvidenceStore:
         line_start: int | None = None,
         line_end: int | None = None,
         max_chars: int = 8000,
+        quarantine: bool = True,
     ) -> dict[str, Any] | None:
-        with self._connect() as con:
+        with closing(self._connect()) as con:
             row = con.execute(
                 "SELECT ev_id, source, content, byte_len, line_count, created_at FROM blobs WHERE ev_id = ?",
                 (ev_id,),
@@ -113,13 +113,23 @@ class EvidenceStore:
             e = min(len(lines), line_end or len(lines))
             content = "\n".join(f"{i}: {ln}" for i, ln in enumerate(lines[s:e], s + 1))
         truncated = len(content) > max_chars
+        slice_text = content[:max_chars]
+        inj_flagged = False
+        warnings: list[str] = []
+        if quarantine:
+            q = quarantine_external_text(slice_text, source=str(row["source"]))
+            slice_text = q["data"]
+            inj_flagged = bool(q["injection_flagged"])
+            warnings = list(q["warnings"])
         return {
             "ev_id": row["ev_id"],
             "source": row["source"],
             "total_bytes": row["byte_len"],
             "total_lines": row["line_count"],
             "truncated": truncated,
-            "content": content[:max_chars],
+            "injection_flagged": inj_flagged,
+            "warnings": warnings,
+            "content": slice_text,
         }
 
     def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
@@ -130,7 +140,7 @@ class EvidenceStore:
         if not tokens:
             return []
         fts_query = " OR ".join(f'"{t}"' for t in tokens)
-        with self._connect() as con:
+        with closing(self._connect()) as con:
             rows = con.execute(
                 """
                 SELECT ev_id, line_start, line_end,
@@ -154,7 +164,7 @@ class EvidenceStore:
         ]
 
     def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
-        with self._connect() as con:
+        with closing(self._connect()) as con:
             rows = con.execute(
                 "SELECT ev_id, source, byte_len, line_count, created_at FROM blobs "
                 "ORDER BY created_at DESC LIMIT ?",

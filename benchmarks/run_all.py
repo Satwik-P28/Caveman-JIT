@@ -150,7 +150,12 @@ def bench_cross_model_transfer() -> dict[str, Any]:
             origin_adapter="claude-code",
             origin_model="claude-host",
         )
-        v_c = run_layered_verification(prog_c, available_primitives=prims.all_specs(), sample_inputs={})
+        v_c = run_layered_verification(
+            prog_c,
+            available_primitives=prims.all_specs(),
+            sample_inputs={},
+            hmac_key=reg_a.verifier_hmac_key,
+        )
         hid_c = reg_a.register_harness(prog_c, dependencies={"schema": "v1"}, origin_adapter="claude-code", initial_state="Generated")
         reg_a.transition(hid_c, "Tested")
         reg_a.transition(hid_c, "Verified", verification_level=v_c.highest_level, verification_evidence=v_c.to_dict())
@@ -171,7 +176,12 @@ def bench_cross_model_transfer() -> dict[str, Any]:
             origin_adapter="codex",
             origin_model="codex-host",
         )
-        v_x = run_layered_verification(prog_x, available_primitives=prims.all_specs(), sample_inputs={"vals": [1, 2, 3]})
+        v_x = run_layered_verification(
+            prog_x,
+            available_primitives=prims.all_specs(),
+            sample_inputs={"vals": [1, 2, 3]},
+            hmac_key=reg_shared.verifier_hmac_key,
+        )
         hid_x = reg_shared.register_harness(prog_x, dependencies={"stat_api": "v1"}, origin_adapter="codex", initial_state="Generated")
         reg_shared.transition(hid_x, "Tested")
         reg_shared.transition(hid_x, "Verified", verification_level=v_x.highest_level, verification_evidence=v_x.to_dict())

@@ -147,6 +147,42 @@ def verify_cjir(
             issues.append(
                 VerificationIssue("INVALID_KIND", f"Unknown node kind {node.kind!r}", node.id)
             )
+        elif node.kind == "HARNESS_CALL":
+            issues.append(
+                VerificationIssue(
+                    "UNSUPPORTED_NODE_KIND",
+                    "HARNESS_CALL is not executable directly; compose inline or lower nodes",
+                    node.id,
+                )
+            )
+        elif node.kind == "SANDBOX_EXEC":
+            code_arg = node.args.get("code")
+            if not isinstance(code_arg, str) or not code_arg.strip():
+                issues.append(
+                    VerificationIssue(
+                        "BAD_SANDBOX_CODE",
+                        "SANDBOX_EXEC node requires non-empty string args['code']",
+                        node.id,
+                    )
+                )
+            if "FS_WRITE_WORKSPACE" in node.capabilities_required or "FS_WRITE_WORKSPACE" in allowed_caps:
+                issues.append(
+                    VerificationIssue(
+                        "UNSAFE_SANDBOX_CAPABILITY",
+                        "SANDBOX_EXEC denies FS_WRITE_WORKSPACE capability",
+                        node.id,
+                    )
+                )
+        elif node.kind == "VERIFY":
+            has_check = any(k in node.args for k in ("predicate", "passed", "expected"))
+            if not has_check:
+                issues.append(
+                    VerificationIssue(
+                        "EMPTY_VERIFY_NODE",
+                        "VERIFY node must declare 'predicate', 'passed', or 'expected' assertion",
+                        node.id,
+                    )
+                )
 
         node_eff = set(node.effects)
         node_caps = set(node.capabilities_required)

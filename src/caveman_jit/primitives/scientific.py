@@ -18,6 +18,11 @@ from ..ir.types import CJIRType
 from ..sandbox.capabilities import SafePathResolver
 from .base import PrimitiveLibrary, PrimitiveSpec
 
+try:
+    import numpy as _np
+except Exception:  # pragma: no cover - pure stdlib fallback
+    _np = None  # type: ignore[assignment]
+
 _SAFE_BINOPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -68,13 +73,16 @@ def _check_node_budget(tree: ast.AST, max_nodes: int = 256, max_depth: int = 32)
             stack.append((child, depth + 1))
 
 
-def safe_eval_expr(expr: str, env: dict[str, Any]) -> Any:
-    """Safely evaluate a pure arithmetic/comparison AST expression without Python eval()."""
+def _compile_safe_expr(expr: str) -> ast.Expression:
     if len(expr) > 2048:
         raise ValueError("Expression exceeds 2048 character limit")
     tree = ast.parse(expr, mode="eval")
     _check_node_budget(tree, max_nodes=256, max_depth=32)
+    return tree
 
+
+def _eval_compiled(tree: ast.Expression, env: dict[str, Any]) -> Any:
+    """Evaluate a pre-parsed and budget-checked pure arithmetic/comparison AST."""
     def _eval(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
             return _eval(node.body)
@@ -147,32 +155,178 @@ def safe_eval_expr(expr: str, env: dict[str, Any]) -> Any:
     return _eval(tree)
 
 
+def safe_eval_expr(expr: str, env: dict[str, Any]) -> Any:
+    """Safely evaluate a pure arithmetic/comparison AST expression without Python eval()."""
+    return _eval_compiled(_compile_safe_expr(expr), env)
+
+
+def _eval_numpy_grid(tree: ast.Expression, vec_env: dict[str, Any]) -> Any | None:
+    """Evaluate a budget-checked pure arithmetic AST over vectorized 1D NumPy arrays."""
+    if _np is None:
+        return None
+    sample_arr = next(iter(vec_env.values()), None)
+    if sample_arr is None:
+        return None
+    n_pts = int(sample_arr.shape[0])
+
+    np_binops = {
+        ast.Add: _np.add,
+        ast.Sub: _np.subtract,
+        ast.Mult: _np.multiply,
+        ast.Div: _np.true_divide,
+        ast.FloorDiv: _np.floor_divide,
+        ast.Mod: _np.mod,
+    }
+    np_funcs = {
+        "abs": _np.abs,
+        "sqrt": _np.sqrt,
+        "log": _np.log,
+        "exp": _np.exp,
+        "sin": _np.sin,
+        "cos": _np.cos,
+    }
+
+    class _Fallback(Exception):
+        pass
+
+    def _run_ast(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _run_ast(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                raise ValueError("Non-finite float constant disallowed")
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id in vec_env:
+                return vec_env[node.id]
+            if node.id in _SAFE_FUNCS and isinstance(_SAFE_FUNCS[node.id], (int, float)):
+                return float(_SAFE_FUNCS[node.id])
+            raise ValueError(f"Unknown variable {node.id!r}")
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = _run_ast(node.operand)
+            return +operand if isinstance(node.op, ast.UAdd) else -operand
+        if isinstance(node, ast.BinOp):
+            left = _run_ast(node.left)
+            right = _run_ast(node.right)
+            if isinstance(node.op, ast.Pow):
+                l_arr = _np.broadcast_to(_np.asarray(left, dtype=_np.float64), (n_pts,))
+                r_arr = _np.broadcast_to(_np.asarray(right, dtype=_np.float64), (n_pts,))
+                if _np.any(_np.abs(r_arr) > 100.0):
+                    raise ValueError("Exponent exceeds safe limit 100")
+                nz = l_arr != 0.0
+                if _np.any(nz & (_np.abs(r_arr) * _np.log2(_np.maximum(1.0, _np.abs(l_arr))) > 1024.0)):
+                    raise ValueError("Power result exceeds 1024-bit magnitude limit")
+                out = _np.power(l_arr, r_arr)
+                if not bool(_np.all(_np.isfinite(out))):
+                    raise ValueError("Non-finite numeric result")
+                return out
+            if type(node.op) in np_binops:
+                out = np_binops[type(node.op)](left, right)
+                if isinstance(out, _np.ndarray) and not bool(_np.all(_np.isfinite(out))):
+                    raise ValueError("Non-finite numeric result")
+                return out
+            raise _Fallback()
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.keywords or any(isinstance(a, ast.Starred) for a in node.args):
+                raise ValueError("Keyword/starred arguments not supported")
+            fn_name = node.func.id
+            if fn_name in np_funcs and len(node.args) == 1:
+                arg = _run_ast(node.args[0])
+                out = np_funcs[fn_name](arg)
+                if isinstance(out, _np.ndarray) and not bool(_np.all(_np.isfinite(out))):
+                    raise ValueError("Non-finite numeric result")
+                return out
+            if fn_name in ("min", "max") and len(node.args) >= 2:
+                vals = [_run_ast(a) for a in node.args]
+                acc = vals[0]
+                op = _np.minimum if fn_name == "min" else _np.maximum
+                for v in vals[1:]:
+                    acc = op(acc, v)
+                return acc
+            raise _Fallback()
+        raise _Fallback()
+
+    try:
+        with _np.errstate(divide="raise", over="raise", invalid="raise"):
+            out = _run_ast(tree)
+            arr = _np.broadcast_to(_np.asarray(out, dtype=_np.float64), (n_pts,))
+            if not bool(_np.all(_np.isfinite(arr))):
+                raise ValueError("Non-finite numeric result")
+            return arr
+    except _Fallback:
+        return None
+    except FloatingPointError as exc:
+        raise ValueError(f"Non-finite or invalid vectorized numeric operation: {exc}") from exc
+
+
+HARD_MAX_SWEEP_POINTS = 1_000_000
+
+
 def param_sweep(
     expr: str,
     grid: dict[str, list[float | int]],
     max_points: int = 10_000,
 ) -> dict[str, Any]:
-    """Deterministic grid sweep over a pure arithmetic expression."""
+    """Deterministic grid sweep over a pre-compiled pure arithmetic AST expression."""
+    if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 1 or max_points > HARD_MAX_SWEEP_POINTS:
+        raise ValueError(f"max_points must be in [1, {HARD_MAX_SWEEP_POINTS}] (got {max_points!r})")
+    compiled = _compile_safe_expr(expr)
     keys = sorted(grid.keys())
     total = 1
     for k in keys:
         total *= len(grid[k])
-    if total > max_points:
-        raise ValueError(f"Grid size {total} exceeds max_points={max_points}")
+    if total > max_points or total > HARD_MAX_SWEEP_POINTS:
+        raise ValueError(f"Grid size {total} exceeds max_points={min(max_points, HARD_MAX_SWEEP_POINTS)}")
+    if total == 0:
+        return {"expr": expr, "count": 0, "min": None, "max": None, "results": [], "truncated": False}
+
+    # Fast NumPy vectorized path for grids >= 16 points
+    if _np is not None and total >= 16 and keys:
+        # Validate non-bool scalar inputs up front
+        axes = []
+        for k in keys:
+            col = grid[k]
+            if any(not _is_num(v) for v in col):
+                raise ValueError("Arithmetic operators require non-bool numeric operands")
+            axes.append(_np.asarray(col, dtype=_np.float64))
+        mesh = _np.meshgrid(*axes, indexing="ij")
+        vec_env = {k: m.ravel() for k, m in zip(keys, mesh)}
+        arr = _eval_numpy_grid(compiled, vec_env)
+        if arr is not None:
+            rows = [
+                {**dict(zip(keys, combo)), "value": float(arr[idx])}
+                for idx, combo in enumerate(itertools.islice(itertools.product(*(grid[k] for k in keys)), 200))
+            ]
+            return {
+                "expr": expr,
+                "count": total,
+                "min": float(_np.min(arr)),
+                "max": float(_np.max(arr)),
+                "results": rows,
+                "truncated": total > 200,
+                "backend": "numpy_vectorized",
+            }
+
     rows: list[dict[str, Any]] = []
-    values: list[float] = []
-    for combo in itertools.product(*(grid[k] for k in keys)):
+    min_val: float | None = None
+    max_val: float | None = None
+    for idx, combo in enumerate(itertools.product(*(grid[k] for k in keys))):
         env = dict(zip(keys, combo))
-        val = float(safe_eval_expr(expr, env))
-        rows.append({**env, "value": val})
-        values.append(val)
+        val = float(_eval_compiled(compiled, env))
+        if min_val is None or val < min_val:
+            min_val = val
+        if max_val is None or val > max_val:
+            max_val = val
+        if idx < 200:
+            rows.append({**env, "value": val})
     return {
         "expr": expr,
-        "count": len(rows),
-        "min": min(values) if values else None,
-        "max": max(values) if values else None,
-        "results": rows[:200],
-        "truncated": len(rows) > 200,
+        "count": total,
+        "min": min_val,
+        "max": max_val,
+        "results": rows,
+        "truncated": total > 200,
+        "backend": "ast_eval",
     }
 
 
@@ -373,6 +527,8 @@ def counterexample_search(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Bounded deterministic search for an input violating predicate."""
+    compiled = _compile_safe_expr(predicate)
+    samples = max(0, min(50_000, int(samples)))
     rng = random.Random(seed)
     keys = sorted(ranges.keys())
     if len(keys) > 12:
@@ -382,14 +538,14 @@ def counterexample_search(
     for c in corners:
         env = dict(zip(keys, c))
         try:
-            if not bool(safe_eval_expr(predicate, env)):
+            if not bool(_eval_compiled(compiled, env)):
                 return {"counterexample_found": True, "input": env, "source": "boundary"}
         except ZeroDivisionError:
             return {"counterexample_found": True, "input": env, "source": "division_by_zero"}
     for i in range(samples):
         env = {k: rng.uniform(ranges[k][0], ranges[k][1]) for k in keys}
         try:
-            if not bool(safe_eval_expr(predicate, env)):
+            if not bool(_eval_compiled(compiled, env)):
                 return {"counterexample_found": True, "input": env, "source": f"sample_{i}"}
         except ZeroDivisionError:
             return {"counterexample_found": True, "input": env, "source": f"division_by_zero_{i}"}
