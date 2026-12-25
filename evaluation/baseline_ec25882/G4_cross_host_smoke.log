@@ -1,0 +1,49 @@
+ok doctor | version=0.1.0 python=3.12.16 executable=/opt/pyenv/versions/3.12.16/bin/python3 sqlite_fts5=True primitives=23 bwrap_available=True bwrap_backend=bwrap network_isolated=True +2
+{
+  "status": "ok",
+  "dry_run": false,
+  "scope": "user",
+  "target": "all",
+  "entries": [
+    {
+      "kind": "skill",
+      "target": "claude",
+      "path": "/tmp/tmp.Y3TCmqKcuJ/.claude/skills/caveman-jit",
+      "action": "symlink"
+    },
+    {
+      "kind": "skill",
+      "target": "codex",
+      "path": "/tmp/tmp.Y3TCmqKcuJ/.agents/skills/caveman-jit",
+      "action": "symlink"
+    },
+    {
+      "kind": "cli_shim",
+      "target": "user",
+      "path": "/tmp/tmp.Y3TCmqKcuJ/.local/bin/cjit",
+      "action": "shim_written"
+    }
+  ]
+}
+ok compile | harness_id=smoke_stats state=Active scope=shared vlevel=typed
+ok verify | passed=True highest_level=typed layers=[{'layer': 'V0_syntactic', 'passed': True, 'detail': 'declarative_cjir_only', 'evidence': {}}, {'layer': 'V1_typed', 'passed': True, 'detail': 'cjir_valid_nodes=1', 'evidence': {'topo_order': ['n0']}}] counterexamples=[]
+ok smoke_stats | status=ok guard_failed=False outputs=stats={keys=8} wall_ms=0.608 cpu_ms=0.632
+ok invalidate | invalidated=['smoke_stats']
+{
+  "status": "ok",
+  "dry_run": false,
+  "removed": [
+    "/tmp/tmp.Y3TCmqKcuJ/.local/bin/cjit",
+    "/tmp/tmp.Y3TCmqKcuJ/.agents/skills/caveman-jit",
+    "/tmp/tmp.Y3TCmqKcuJ/.claude/skills/caveman-jit"
+  ]
+}
+{
+  "harness_id": "hrn_a8109444ba",
+  "verification_level": "contract",
+  "codex_reuse_status": "ok",
+  "repo_b_symbols": 1,
+  "invalidated_on_upgrade": [
+    "hrn_a8109444ba"
+  ]
+}

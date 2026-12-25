@@ -1,0 +1,7 @@
+[OK] Theorem 1 verified (SymPy + Z3 iff); Counterexample 1 delta=-70.0 < 0
+[OK] Theorem 2 verified (SymPy symbolic zero + Z3 ceiling); lim(d->0+) N* = K/delta
+[OK] Theorem 3 verified (Z3 integer k,N; ratio <= 2 - m_bar/m0, tight=2.0 at m_bar=0); Counterexample 2 Beta lag 0.981 -> 0.944
+[OK] Theorem 4 verified (SymPy + Z3 bounds for correlated verifiers & CRC algebra)
+[OK] Proposition 5 verified (Z3 universal proof of monotonicity + submodularity)
+[OK] Statistical LCB & zero-pseudo-obs checks verified (Clopper-Pearson + Garwood exact)
+ALL_THEOREMS_AND_Z3_PROOFS_VERIFIED: OK

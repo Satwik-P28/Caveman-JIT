@@ -1,0 +1,167 @@
+{
+  "async_io_comparison": {
+    "asyncio_gather_200_ms": 10.389,
+    "cjit_batch_200_coalesced_ms": 237.995,
+    "cjit_batch_200_uncoalesced_ms": 269.529,
+    "threadpool_200_ms": 77.656
+  },
+  "competitive_numeric": {
+    "cli_exec_single_call_ms": 521.13,
+    "cli_exec_stdout_tokens_proxy": 34,
+    "numpy_available": true,
+    "scaling": [
+      {
+        "cjit_per_task_engine_ms": 3.184,
+        "cjit_single_param_sweep_ms": 1.046,
+        "compiled_map_ms": 0.0119,
+        "list_comp_ms": 0.0057,
+        "multiproc_ms": null,
+        "n": 100,
+        "numpy_vec_ms": 0.0859,
+        "python_loop_ms": 0.0077,
+        "slowdown_cjit_grid_vs_listcomp": 182.8,
+        "slowdown_cjit_grid_vs_numpy": 12.2,
+        "threadpool_ms": 4.185
+      },
+      {
+        "cjit_per_task_engine_ms": 34.745,
+        "cjit_single_param_sweep_ms": 10.055,
+        "compiled_map_ms": 0.1221,
+        "list_comp_ms": 0.0697,
+        "multiproc_ms": null,
+        "n": 1000,
+        "numpy_vec_ms": 0.0411,
+        "python_loop_ms": 0.0893,
+        "slowdown_cjit_grid_vs_listcomp": 144.3,
+        "slowdown_cjit_grid_vs_numpy": 244.7,
+        "threadpool_ms": 19.77
+      },
+      {
+        "cjit_per_task_engine_ms": 353.974,
+        "cjit_single_param_sweep_ms": 83.27,
+        "compiled_map_ms": 1.3433,
+        "list_comp_ms": 0.7011,
+        "multiproc_ms": 28.246,
+        "n": 10000,
+        "numpy_vec_ms": 0.2545,
+        "python_loop_ms": 0.9932,
+        "slowdown_cjit_grid_vs_listcomp": 118.8,
+        "slowdown_cjit_grid_vs_numpy": 327.2,
+        "threadpool_ms": 189.403
+      },
+      {
+        "cjit_per_task_engine_ms": 3475.435,
+        "cjit_single_param_sweep_ms": 754.369,
+        "compiled_map_ms": 15.9252,
+        "list_comp_ms": 11.7919,
+        "multiproc_ms": null,
+        "n": 100000,
+        "numpy_vec_ms": 2.5987,
+        "python_loop_ms": 11.0772,
+        "slowdown_cjit_grid_vs_listcomp": 64.0,
+        "slowdown_cjit_grid_vs_numpy": 290.3,
+        "threadpool_ms": null
+      }
+    ]
+  },
+  "mechanism_marginal_utility": {
+    "filter_log_reduction_pct": 93.13,
+    "filter_signals_preserved": true,
+    "protocol_compact_vs_standard_reduction_pct": 98.41,
+    "skill_md_reduction_pct": 54.91,
+    "skill_md_tokens_v1": 1069,
+    "skill_md_tokens_v2": 482,
+    "symbol_extract_vs_full_py_reduction_pct": 86.83
+  },
+  "python": "3.12.3",
+  "python_executable": "/usr/bin/python3",
+  "repo_analysis_baselines": {
+    "cjit_structured_search_cli_ms": 572.85,
+    "cjit_structured_search_tokens_proxy": 33,
+    "multi_command_4_calls_ms": 2224.7,
+    "multi_command_4_calls_tokens_proxy": 150,
+    "multi_command_cli_spawns": 4,
+    "pure_python_def_hits": 283,
+    "pure_python_walk_ms": 8.97,
+    "ripgrep_rg_ms": 13.23,
+    "ripgrep_stdout_lines": 283,
+    "ripgrep_stdout_tokens_proxy": 6283,
+    "unified_exec_4_ops_ms": 1127.79,
+    "unified_exec_4_ops_tokens_proxy": 94,
+    "unified_exec_cli_spawns": 1,
+    "wall_speedup_unified_vs_multi": 1.97
+  },
+  "routing_five_policies": {
+    "n_scenarios": 140,
+    "policies": {
+      "always_compile": {
+        "by_category_tokens_proxy": {
+          "high_churn_shift": 364233,
+          "high_verify_cost": 188385,
+          "one_off_novel": 67575,
+          "recurring_stable": 113679,
+          "security_ambiguous": 95481,
+          "trivial_edit": 42381,
+          "uncertain_applicability": 191408
+        },
+        "safety_compliance_pct": 85.7,
+        "total_tokens_proxy": 1063142
+      },
+      "baseline_adaptive_v1": {
+        "by_category_tokens_proxy": {
+          "high_churn_shift": 263096,
+          "high_verify_cost": 188385,
+          "one_off_novel": 40920,
+          "recurring_stable": 65360,
+          "security_ambiguous": 187258,
+          "trivial_edit": 15013,
+          "uncertain_applicability": 191408
+        },
+        "safety_compliance_pct": 100.0,
+        "total_tokens_proxy": 951440
+      },
+      "conservative_v2": {
+        "by_category_tokens_proxy": {
+          "high_churn_shift": 263096,
+          "high_verify_cost": 134560,
+          "one_off_novel": 40920,
+          "recurring_stable": 65360,
+          "security_ambiguous": 187258,
+          "trivial_edit": 5373,
+          "uncertain_applicability": 193610
+        },
+        "safety_compliance_pct": 100.0,
+        "total_tokens_proxy": 890177
+      },
+      "fixed_threshold_n3": {
+        "by_category_tokens_proxy": {
+          "high_churn_shift": 364233,
+          "high_verify_cost": 188385,
+          "one_off_novel": 40920,
+          "recurring_stable": 113679,
+          "security_ambiguous": 187258,
+          "trivial_edit": 15013,
+          "uncertain_applicability": 191408
+        },
+        "safety_compliance_pct": 100.0,
+        "total_tokens_proxy": 1100896
+      },
+      "never_compile": {
+        "by_category_tokens_proxy": {
+          "high_churn_shift": 253456,
+          "high_verify_cost": 124920,
+          "one_off_novel": 31280,
+          "recurring_stable": 565480,
+          "security_ambiguous": 177618,
+          "trivial_edit": 5373,
+          "uncertain_applicability": 183970
+        },
+        "safety_compliance_pct": 100.0,
+        "total_tokens_proxy": 1342097
+      }
+    },
+    "skill_md_tokens_proxy": 482
+  },
+  "schema": "cjit.phase2_baselines.v1",
+  "timestamp_utc": "2026-12-22T06:34:38Z"
+}

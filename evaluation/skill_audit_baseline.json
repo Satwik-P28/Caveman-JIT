@@ -1,0 +1,51 @@
+{
+  "revision": "ec25882",
+  "skill_md": {
+    "lines": 61,
+    "chars": 4275,
+    "words": 505,
+    "tokens_proxy": 1069,
+    "description_chars": 443,
+    "description_tokens_proxy": 111
+  },
+  "references": {
+    "compilation.md": {
+      "bytes": 1155,
+      "tokens_proxy": 289
+    },
+    "context.md": {
+      "bytes": 970,
+      "tokens_proxy": 243
+    },
+    "mathematics.md": {
+      "bytes": 1267,
+      "tokens_proxy": 317
+    },
+    "routing.md": {
+      "bytes": 1446,
+      "tokens_proxy": 361
+    },
+    "security.md": {
+      "bytes": 1099,
+      "tokens_proxy": 275
+    },
+    "verification.md": {
+      "bytes": 851,
+      "tokens_proxy": 211
+    }
+  },
+  "references_total_tokens_proxy": 1696,
+  "cli_help_tokens_proxy": 575,
+  "multi_command_workflow": {
+    "num_cli_calls": 4,
+    "wall_ms": 2223.62,
+    "total_stdout_chars": 1231,
+    "total_stdout_tokens_proxy": 310,
+    "outputs": [
+      "ok find | primitives=1 harnesses=0 matches=[{'kind': 'primitive', 'name': 'swe.repo_inventory', 'domain': 'swe', 'desc': 'Inventory workspace files, LOC, language breakdown, and content fingerprint.'}]",
+      "ok route | level=L0 action=execute_primitive target=swe.repo_inventory reason=trusted_deterministic_primitive_sufficient requires_host_escalation=False est_runtime_tokens=0",
+      "ok swe.repo_inventory | ref=ev:b7c370812120 | file_count=108 total_loc=12489 fingerprint=sha256:18d139ae80970767 by_language=csv={keys=2} json={keys=2} markdown={keys=2} other={keys=2} python={keys=2} shell={keys=2} toml={keys=2} yaml={keys=2} files=[108 items] truncated=False",
+      "ok stats | ledger=tokens_in_proxy=0.0 tokens_out_proxy=844.0 total_tokens_proxy=844.0 tokens_cached_observed=0.0 model_calls=0 cpu_ms=180.224 wall_ms=180.2 peak_mem_mb=0.0 +8 project_registry=scope=project_private db_path=/home/antigravity/caveman-jit/.cjit/registry.sqlite by_state={keys=0} total_runs=0 total_successes=0 total_guard_failures=0 total_cpu_ms=0.0 tokens_saved_est=0.0 shared_registry=scope=shared db_path=/home/antigravity/.cjit/shared_registry.sqlite by_state={keys=0} total_runs=0 total_successes=0 total_guard_failures=0 total_cpu_ms=0.0 tokens_saved_est=0.0"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+revision=ec25882d92c55a5067b610c5b7d56e1ca4c59fb3
+date_utc=2026-12-22T06:23:28Z
+kernel=Linux 6.18.65 x86_64
+verify_python=Python 3.12.3 (/usr/bin/python3)
+path_python=Python 3.12.16 (/opt/pyenv/shims/python3)
+bwrap=bubblewrap 0.9.0
+z3=4.8.12
+hypothesis=6.98.15
+sympy=1.12
+pytest=7.4.4
+yaml=6.0.1
+numpy=1.26.4
+nproc=4

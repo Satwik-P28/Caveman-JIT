@@ -1,0 +1,8 @@
+...........................................................              [100%]
+=============================== warnings summary ===============================
+tests/test_math_economics_oversight.py::test_z3_smt_contract_verification
+  /usr/lib/python3/dist-packages/z3/z3core.py:5: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+59 passed, 1 warning in 19.23s

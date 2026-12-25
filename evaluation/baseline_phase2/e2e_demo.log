@@ -1,0 +1,9 @@
+{
+  "harness_id": "hrn_a8109444ba",
+  "verification_level": "contract",
+  "codex_reuse_status": "ok",
+  "repo_b_symbols": 1,
+  "invalidated_on_upgrade": [
+    "hrn_a8109444ba"
+  ]
+}
